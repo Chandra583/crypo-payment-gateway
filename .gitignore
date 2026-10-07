@@ -24,6 +24,8 @@
 id_rsa*
 id_ed25519*
 *seed*
+# Reviewed re-include (C2 senior review 2026-10-07): governance ADR stub, content-verified secret-free; the *seed* guard is for key material, not decision records.
+!docs/adr/0010-seed-dr-kms-outage.md
 *mnemonic*
 *.secret
 secrets/

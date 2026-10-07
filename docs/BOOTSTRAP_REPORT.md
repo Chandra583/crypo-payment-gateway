@@ -54,12 +54,13 @@ RULES.md §4 + `docs/SECURITY.md` + zones (`docs/design` II.5.2). CI: six gates 
 
 ## 17. Architecture decisions
 `docs/adr/`: 0001 convention; 0002–0008 recorded-decided (custody, chains, ledger, database, events, signer, webhooks); 0009–0014 proposed-stubs bound to GD-05/56/03/52/01/59.
+> **ADR count corrected 2026-10-07 (C2 senior review):** `0010-seed-dr-kms-outage.md` existed on disk but had never been committed — the `.gitignore` blanket guard `*seed*` silently excluded it, so the committed set was 13 of the 14 reported in §1 (finding: `docs/INITIAL_AUDIT.md` §8). Remediated per the `.gitignore` NOTE's own procedure: the file was read in full and content-verified secret-free (pure GD-56 governance stub — no key material), and an explicit reviewed exact-path re-include rule was added below the guard. All 14 ADRs (0001–0014) are now git-tracked; the `*seed*`/`*mnemonic*` blanket guards remain in force for everything else. Record: `docs/INITIAL_AUDIT.md` §8–§9.
 
 ## 18. Risks
 (1) GD-56 + GD-01 timing — the only alpha/GA blockers; counsel lead time is the long pole. (2) GD-05/GD-10 procurement gates the first testnet E2E (Q1 exit). (3) TRON energy economics constants ⚠ (recalibration job planned). (4) Q3 workload concentration (mitigated by P-13d pull-ins). (5) Duplicate design tree (R-1, §2 — resolved: executed 2026-10-07). (6) Known F18 miscite in the vendored package (accepted, recorded). (7) Star counts in the tool audit are search-reported, not repo-verified.
 
 ## 19. Unknowns / decisions requiring product input
-The operator track (PHASES.md §11; `docs/DECISION_LOG.md`): **O1/GD-05** RPC vendor pair (Q1 exit) · **O2/GD-10** token-contract registry (Q1 exit) · **O6/GD-01** counsel (partial = alpha; full = GA) · **O7/GD-56** seed-DR posture (blocks alpha; ADR-0010) · O3/O4 resolved to defaults this phase ("Claude Security" = built-in; crypto-payments = none) · GD-04 brand · GD-03 IDV · GD-59 price feed · GD-55 MLRO · plan pricing values · ECC/ToB/UI-UX adoption decisions (Q1 wk 2 gates). R-1 (§2) is resolved — operator approved and the removal was executed 2026-10-07.
+The operator track (PHASES.md §11; `docs/DECISION_LOG.md`): **O1/GD-05** RPC vendor pair (Q1 exit) · **O2/GD-10** token-contract registry (Q1 exit) · **O6/GD-01** counsel (partial = alpha; full = GA) · **O7/GD-56** seed-DR posture (blocks alpha; ADR-0010 — now git-tracked, §17 note) · O3/O4 resolved to defaults this phase ("Claude Security" = built-in; crypto-payments = none) · GD-04 brand · GD-03 IDV · GD-59 price feed · GD-55 MLRO · plan pricing values · ECC/ToB/UI-UX adoption decisions (Q1 wk 2 gates). R-1 (§2) is resolved — operator approved and the removal was executed 2026-10-07.
 
 ## 20. V1 scope
 Charter §1 / `docs/PRD.md`: payment acceptance (7 chains), direct sweep settlement, webhooks, checkout, dashboard + KYB + billing, WooCommerce, sandbox — mass payouts/POS/Shopify/xpub = designed Phase-2; swap/card/wallet = out of scope.
