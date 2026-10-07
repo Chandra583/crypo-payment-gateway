@@ -2,7 +2,7 @@
 
 **Sources:** `docs/design/00-design-charter.md`; `docs/design/DESIGN.md` (Parts 0, IV.1, IV.3, Appendices A/B); `docs/design/FIX-PLAN.md`; `docs/design/bootstrap/02-project-bootstrap.md` §0, §19, §42 P1; `docs/design/bootstrap/03-graph-os-core.md` §72–§73; `docs/design/bootstrap/senior-review.md` (F1, G-F1, G-F10); `PHASES.md` §2.
 
-Date: 2026-10-07. Author: BA1 (Governance & Security-Baseline Author). This is the intake report mandated by 02-bootstrap §42 P1: the repository is greenfield, so the audit is an inventory of the vendored design package, its binding order, its frozen interfaces, its blockers, and the design→repo plan — plus the retired-literal grep transcript.
+Date: 2026-10-07. Author: BA1 (Governance & Security-Baseline Author); finalized 2026-10-07 by W2 (Docs Tree author, P0.T1.S2 close-out — formal grep record added in §6, F18 acceptance in §7; no substantive drift from the draft). This is the intake report mandated by 02-bootstrap §42 P1: the repository is greenfield, so the audit is an inventory of the vendored design package, its binding order, its frozen interfaces, its blockers, and the design→repo plan — plus the retired-literal grep transcript.
 
 ## 1. Asset inventory (`docs/design/`)
 
@@ -84,8 +84,11 @@ Run 2026-10-07 over the whole of `docs/design/` (recursive, incl. `bootstrap/`, 
 
 **Verdict: CLEAN.**
 
+**Formal record (P0.T1.S2):** T1.S2 retired-literal grep run 2026-10-07 by orchestrator — clean (hits only in instruction-text/historical-record classes); known F18 miscitation (03-graph-os-core §43 INV16 cites 04-lld §4.6, actual §4.7) accepted as recorded.
+
 ## 7. Residual notes
 
 - The one real design bug of this class (`expiry_reason` `'timeout'`) was found and fixed by the 2026-10-05 senior review before vendoring; the vendored package is consistent (`window_elapsed | canceled` everywhere live).
+- **Known miscitation F18, accepted (not a literal-class finding):** `03-graph-os-core.md` §43 INV16 ("suspension never blocks sweeps") cites `04-lld §4.6`; the dunning/suspension rule actually lives at **04-lld §4.7** (§4.6 is the timezone policy). The invariant's substance is correct and matches DESIGN II.4.6 (Rule 4); the design package is not modified by this audit — carried here as the correction of record.
 - Register size: 59 open + 6 closed = 65 GD entries (GD-01…GD-59; DESIGN IV.1). The live copy lands in `docs/DECISION_LOG.md` (P0.T7.S2, authored by a sibling agent).
 - Procurement list carried forward per 02-bootstrap §11: GD-03 (IDV), GD-05 (RPC pair), GD-59 (price-feed vendor).

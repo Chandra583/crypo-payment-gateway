@@ -2,7 +2,7 @@
 
 **Purpose:** the canonical payment (and payout/sweep) state machines, their invariants and writer map — pinned vocabulary every service and doc uses verbatim.
 
-**Sources (authoritative):** `docs/design/00-design-charter.md` §2.7 (states, verbatim pin); `docs/design/DESIGN.md` II.1.5 (sweep sub-machine + `sweeps.finality`), II.2.3 (status↔event table), Appendix A CR-11 (writer map); `docs/design/02-lld-chain.md` §4 (confirmator transitions, reorg reverts) and §6 (sweep job states); `docs/design/bootstrap/02-project-bootstrap.md` §4 (checklist template).
+**Sources (authoritative):** `docs/design/00-design-charter.md` §2.7 (states, verbatim pin); `docs/design/DESIGN.md` II.1.5 (sweep sub-machine + `sweeps.finality`), II.2.3 (status↔event table), Appendix A CR-11 (writer map); `docs/design/02-lld-chain.md` §4 (confirmator transitions, reorg reverts) and §6 (sweep job states); `docs/design/bootstrap/02-project-bootstrap.md` §4 (checklist mandate); `docs/design/bootstrap/04-graph-catalog-roles.md` §5.1 (retained per-state checklist template).
 
 **Supersession:** This doc summarizes; docs/design/ governs until an explicit supersession note appears here.
 
@@ -48,10 +48,10 @@ The draft bootstrap's `REFUND_* / CANCELLED` states are **explicitly not adopted
 
 `sweeps` rows (`swp_`) run `sw_eligible → sw_deferred ⇄ … → sw_funding_check → (sw_energy_delegating/sw_gas_topup_* | direct) → sw_sweep_signing → sw_sweep_broadcast → sw_sweep_confirming → sw_swept (→ sw_undelegate)`, with bump states (EVM, fee ×1.25, ≤3), `sw_rebuild` (TRON expiry), and `sw_failed_operator` (ops queue — never auto-abandons funds). Mapping to payment states: TRON `sw_eligible…sw_energy_ready` = `energy_provisioning`; signing→`sw_swept` = `sweeping`. At `sw_swept`, `sweeper`'s own `getTxStatus` polling emits `sweeps.finality` (`{status: final|failed}`, jobId `swp:{sweep_id}:fin`, carries the `gas_cost` DTO); `confirmator` consumes it and settles. `sw_deferred` keeps the payment in `confirmed` — dwell clock runs; max deferral 24 h (SLO outranks gas thrift).
 
-## Per-state documentation checklist (02-bootstrap §4 template)
+## Per-state documentation checklist (04-catalog §5.1 retained template; mandated by 02-bootstrap §4)
 
-For every state, implementation docs/tests must cover — the material exists in the cited sections; **transcribe, do not invent**:
+For every state, implementation docs/tests must cover the full 12-item template — the material exists in the cited sections; **transcribe, do not invent**:
 
-1. Meaning · 2. In-transitions (and writer) · 3. Out-transitions (and trigger) · 4. Allowed/forbidden operations (e.g. cancel only in `created|pending`; resolve only in `underpaid`/`overpaid`) · 5. Timeout behavior (`expires_at`, +15 min grace, 24 h sweep cap) · 6. Retry behavior (queue policies, DESIGN II.4.7) · 7. Webhook behavior (table above; `confirming`/`energy_provisioning`/`sweeping` emit none) · 8. DB invariants (CHECK vocabulary, `settled_at` set exactly once, partial unique postings) · 9. Reconciliation behavior (04-lld §3.5; `docs/RECONCILIATION.md`).
+1. Meaning · 2. Valid entry transitions (and writer, per the CR-11 map) · 3. Valid exit transitions · 4. Trigger for each transition · 5. **Forbidden transitions** (everything not listed; esp. no revert at/above `confirmed` — I-3) · 6. Allowed operations (e.g. cancel only in `created|pending`; resolve only in `underpaid`/`overpaid`) · 7. Timeout behavior (`expires_at`, +15 min grace, 24 h sweep cap) · 8. Retry behavior (queue policies, DESIGN II.4.7) · 9. Webhook behavior (table above, incl. the "emits none" rows: `pending`/`confirming`/`energy_provisioning`/`sweeping`) · 10. **Ledger behavior** (which R-rules post, if any — `settled` posts R2/R2b/R3a+R3b in the settlement tx; reverts post compensating entries only; 04-lld §3.3/§3.6) · 11. DB invariants (CHECK vocabulary, `settled_at` set exactly once, partial unique postings) · 12. Reconciliation behavior (04-lld §3.5; `docs/RECONCILIATION.md`).
 
-**No core payment code ships before this file's states and invariants are reflected in it** (02-bootstrap §4).
+**No core payment code ships before this file's states and invariants are reflected in it** (02-bootstrap §4; 04-catalog §5.1).
