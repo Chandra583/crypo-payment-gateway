@@ -1,0 +1,133 @@
+# CLAUDE_CODE_STACK.md — Living tool registry + Phase 0 audit record
+
+**Sources:** `docs/design/bootstrap/01-stack-and-workflow.md` (Part A — the stack authority; registry A.1, ground rules A.0, safety rules A.3), `docs/design/bootstrap/02-project-bootstrap.md` §§16–18 (format + install rules), `docs/design/bootstrap/03-graph-os-core.md` §6/§47/§48/§73 steps 2–3, `docs/design/bootstrap/senior-review.md` §6 (O3/O4). This file **summarizes and points**; it never re-adjudicates an A.1 verdict. Executed as PHASES.md P0.T2.S1 + P0.T3.S1 by W3, 2026-10-07.
+
+**Lifecycle (A.0-5).** This is the live registry seeded from 01-stack A.1. Every status change gets a dated note. `research-at-bootstrap` rows are resolved below (audit of 2026-10-07); **unresolved or operator-silent rows default to NOT INSTALLED** — resolution here records *existence and reputation*, never performs an install. Repo-status vocabulary (02 §17): `installed | skipped(reason) | deferred(reason) | rejected(reason)`. Only registry-listed tools run in this repo (A.3-R6); every future tool passes the A.0-2 9-point gate and gets a row here.
+
+**Environment of record:** Claude Code **2.1.286** (`claude --version`, build machine, 2026-10-07), darwin.
+
+---
+
+## 1. Registry (01-stack A.1 transcribed; live status column added)
+
+Status legend — *A.1 verdict* is the design-time adjudication (unchanged); *Repo status 2026-10-07* is this audit's live state. Milestones = DESIGN III.2 quarters.
+
+| Tool | Purpose | Scope | Trust | A.1 verdict | Repo status 2026-10-07 | Notes (full rationale: A.1 row) |
+|---|---|---|---|---|---|---|
+| ECC (Everything Claude Code) | Engineering workflow bundle | dev-only, project-local | third-party | research-at-bootstrap | **skipped(A.0-5 default — exists; gate not run; operator silent)** | §2.2-1. Overlap audit vs built-ins mandatory before any adoption (Q1 wk 2, security-ops eng + adopting engineer — 01-stack open item 3). |
+| Graph Engineering (native `.claude/workflows/` + `.claude/graph-state/`) | Graph-OS orchestration substrate | dev-only, project-local | built-in-version-dependent | research-at-bootstrap | **resolved — §3 verdict: fallback adopted** | Workflows dir exists natively; graph-state does not. See §3 (the P0.T3 verdict). |
+| Security Guidance | Secure-coding advisory while writing code | dev-only | official (verify publisher at install) | adopt-now | **deferred(Q1 start; human-executed install per A.0-2/02 §18)** | Advisory lane only; never substitutes the `/security-review` gate (A.1). Existence corroborated: Anthropic ships an official security-guidance plugin on the official marketplace (§2.2-8 note). Phase 0 installs nothing. |
+| Claude Security | Security review | dev-only | ambiguous identity | already-covered-built-in | **resolved: built-in `/security-review` stands; nothing installed (O3 default)** | §2.2-8. No distinct marketplace listing by this name found. |
+| Official Code Review | Diff/PR review | dev-only | built-in | already-covered-built-in | **installed (built-in; verified 2026-10-07)** | `/code-review` present in this environment (§2.1). |
+| Playwright (plugin + runtime devDependency) | Browser E2E | dev + CI | official | adopt-at-milestone-Q2 | deferred(Q2 — when `checkout`/`dashboard` exist) | Scope pinned: checkout payer flow + dashboard crown jewels; payment arrival via simulate, never a driven wallet (A.1/A.2-C7; 01-stack ruling 7). Runtime half also in §4. |
+| gstack | Stacked-PR git workflow | dev-only | third-party | research-at-bootstrap | **skipped(identity ambiguous — no canonical artifact; default ship lane stands)** | §2.2-3. Plain branch flow + GitHub Actions is the pinned default (01-stack open item 9). |
+| Alchemy (MCP) | Dev chain investigation (tx inspection, simulation, tracing) | dev-only MCP, read-only keys | official-vendor | adopt-now | deferred(Q1 start; human-executed; read-only keys only) | Investigation only, never shipped code (A.0-4; C3). Vendor-procurement role tracked separately under GD-05/O1 (⚠ BSC coverage). |
+| BNB Chain Skills / MCP | BSC exploration support | dev-only | official-vendor (verify org) | adopt-at-milestone-Q1 | deferred(Q1 — at BSC watcher work) | Testnet/read config; mainnet broadcast impossible per A.3-R3. |
+| OpenZeppelin Skills | Solidity patterns | dev-only | official-vendor | defer-phase-2 | skipped(dormant — no contracts in MVP, GD-12) | Contracts shelf (04-catalog §3). Re-open only via ADR referencing GD-12. |
+| Trail of Bits — contract tooling | Contract security | dev-only | official-vendor | defer-phase-2 | skipped(dormant — GD-12) | Same shelf. |
+| Trail of Bits — general (non-contract) security skills | AppSec review practices | dev-only | official-vendor | research-at-bootstrap | **skipped(exists, official, reputable — pending full A.0-2 gate + overlap audit, Q1 wk 2)** | §2.2-4. Strongest adopt candidate of the research rows. |
+| Slither MCP | Solidity static analysis | dev + CI | official-vendor (ToB) | defer-phase-2 | skipped(dormant — GD-12) | Contracts shelf. |
+| crypto-payments skill | Payments-domain heuristics | dev-only | third-party | research-at-bootstrap | **skipped(no canonical artifact found; O4 default = not installed)** | §2.2-5. C5 precedence pin applies regardless: the design package is the payments authority; conflict ⇒ reject. |
+| UI/UX Pro Max | UI/design-system work | dev-only | third-party | research-at-bootstrap | **skipped(exists; A.0-2 gate not run; operator silent)** | §2.2-6. Overlap audit vs official frontend-design before any Q2 adoption. Draft §37 financial-UI rules land in RULES.md regardless (product rules, not a plugin feature). |
+| frontend-design (official) | Frontend design guidance | dev-only | official | adopt-at-milestone-Q2 | deferred(Q2 — when checkout/dashboard UI starts) | Low risk; official. |
+| Skill Finder | Marketplace discovery | dev-only | third-party | already-covered-built-in | **installed (built-in; native plugin/skill search verified 2026-10-07)** | §2.1. No installer-of-installers (A.2-C4). |
+| MCP Builder (Anthropic) | Author our own MCPs | dev-only | official | defer-phase-2 | skipped(phase-2 idea: `payment-gateway-mcp`, needs own GD row + gate) | 03 §49: PRODUCTION_READ class, tools 1:1 with admin screens. |
+| Claude-mem | Persistent agent memory | dev-only | third-party | already-covered-built-in | **installed (built-in auto-memory verified 2026-10-07)** | Second store risks precedence conflicts (A.2-C4/A.3-R7). |
+| Superpowers | Workflow mega-bundle | — | third-party | reject | rejected(overlaps ECC and the built-ins — kept) | Draft §16 rejection kept (A.1). |
+| **TRON lane (A.2-C2)** ||||||
+| TronWeb v6 | TRON SDK (runtime) | **runtime dependency, not a Claude tool** | official-vendor | adopt-now (Q1 spine) | → §4 (Phase-1+ package dependency) | Pinned by charter §2.4. |
+| TronGrid / TronStack API keys | TRON RPC vendors | runtime infra, dev keys (Nile) | official-vendor | adopt-now (Q1, GD-05 TRON pair) | → §4 (procurement under O1) | ⚠ verify `gettransactioninfobyblocknum` compat (A.1). |
+| TRON MCP | TRON chain investigation | dev-only | **official-vendor (updated finding — was "unknown")** | research-at-bootstrap | **skipped(exists — official TronScan MCP server found; full A.0-2 gate pending, Q1 wk 2; operator silent)** | §2.2-7. Until/unless gated in: the lane is TronWeb scripts + Tronscan as cross-check (C2); READ_ONLY_PUBLIC class if ever adopted (03 §48). |
+| **Additions the pasted tree misses (A.2-C7)** ||||||
+| node-pg-migrate | SQL migrations | runtime devDependency + CI | OSS-established | adopt-now (Q1 Foundations) | → §4 | Pinned by 04-lld §7.4 / DESIGN II.4.9. |
+| OpenAPI toolchain (Spectral + oasdiff-class gate + codegen + Postman) | Spec-first API pipeline | CI-blocking + dev | OSS/official | adopt-now (Q1) | → §4 | DESIGN II.2.1/II.6.3; DoD 16. ⚠ exact breaking-change tool is an IV.2 verify item. |
+| k6 | Load/perf (NFR-1/NFR-2) | CI + stage env | OSS (Grafana) | adopt-at-milestone-Q3 (pre-GA) | → §4 | DoD 21; Artillery = named fallback (01-stack open item 5). |
+| Secret/bundle-scan CI gates (gitleaks/trufflehog-class, semgrep, pnpm audit + Socket-class, Renovate, **custom bundle scanner**) | Blocking CI security gates | CI-blocking | OSS/vendor mix | adopt-now (Q1 wk 1) | → §4 | 05-lld §2.4 gates 1–5; the bundle scanner is **a deliverable we write**, not an install (A.1). |
+| Terraform + IaC scan | IaC for the AWS baseline | dev + CI-blocking | official-vendor | adopt-now (Q1) | → §4 | 05-lld §2.4 gate 6; signer-subnet rules policy-as-code + CODEOWNERS (A.3-R2). |
+| Foundry / Anvil | Contract toolchain / local EVM | dev | official-vendor | defer-phase-2 | skipped(dormant — GD-12; never a test lane of record) | III.4 pins ring-buffer fixtures + real testnets (A.1). |
+
+---
+
+## 2. Phase 0 tool audit — executed 2026-10-07 (P0.T2)
+
+Method: (a) built-ins verified against this live environment's own tool/skill listing; (b) each `research-at-bootstrap` row got a timeboxed existence/reputation check — org plugin-catalog search (all queries returned **no listings**) + ≤2 web searches per tool — covering A.0-2 gate points 1–2 (source exists, repository reputation). **Gate points 3–8 (permissions, network, filesystem, shell, sensitive data, file-write) were deliberately NOT run**: they require human-paired inspection at install time (01-stack open item 3 ruling: security-ops eng + adopting engineer). Point 9 (record the decision) is this file. **Nothing was installed.**
+
+### 2.1 Built-ins — verified available (2026-10-07, Claude Code 2.1.286)
+
+Each item below was observed as a live skill/tool in this session (re-verifying 01-stack A.0-1's 2026-10-05 observation on the actual build machine, as A.0-1 requires):
+
+| Built-in | Observed | Covers (A.1) |
+|---|---|---|
+| `/code-review` | ✓ session skill | Official Code Review row |
+| `/security-review` | ✓ session skill | Claude Security row (O3 default) |
+| `/simplify` | ✓ session skill | — |
+| `/init` | ✓ session skill | — |
+| `dataviz` | ✓ session skill | — |
+| `run` | ✓ session skill | — |
+| Plugin/skill search | ✓ (SearchPlugins/SearchSkills/ListSkills/ListPlugins tools) | Skill Finder row |
+| Session auto-memory | ✓ (auto-memory active, MEMORY.md) | Claude-mem row |
+| Subagent orchestration (Agent tool, role agents) | ✓ | 03 §6 fallback executor |
+| Workflow tool + `/workflow-authoring` bundled skill | ✓ | §3 verdict input |
+
+### 2.2 Research-at-bootstrap rows — findings + verdicts (each ≤2 searches; A.0-5 applied)
+
+1. **ECC (Everything Claude Code)** — **EXISTS.** `github.com/affaan-m/everything-claude-code` (author Affaan Mustafa; originated from a Sept-2025 Anthropic hackathon win; reported ≈100k stars / 13k forks; v1.9.0 2026-03: 28 agents, 119 skills, 60 commands, selective-install wizard, multi-tool support). Org plugin catalog: no listing. Reputation: large, active, third-party. **Verdict: research-resolved — NOT INSTALLED** (operator silent, A.0-5). If the operator approves by Q1 wk 2: full 9-point gate + the A.1-mandated overlap audit vs built-ins (adopt only a non-overlapping subset, namespaced).
+2. **Graph Engineering (native structure)** — resolved in **§3** (the P0.T3 verdict): `.claude/workflows/` supported, `.claude/graph-state/` not; **03 §6 fallback adopted**.
+3. **gstack** — **IDENTITY AMBIGUOUS; no canonical artifact.** Searches surface several distinct same-named/similar tools: `Bendzae/gstack` (small WIP CLI via Homebrew tap), GitHub's own `gh-stack` CLI extension, `ezyang/ghstack`, `magus/git-stack-cli`. A 9-point gate cannot run against an unidentified artifact. **Verdict: research-resolved-ambiguous — NOT INSTALLED.** The pinned default ship lane (plain branch flow + GitHub Actions, charter §2.14) stands; the Part B pipeline works identically (01-stack open item 9). Re-openable only if the operator names the exact artifact.
+4. **Trail of Bits — general (non-contract) skills** — **EXISTS, OFFICIAL.** `github.com/trailofbits/skills`: Trail of Bits' own Claude Code plugin marketplace for security research (CodeQL/Semgrep-driven static analysis, variant analysis, fix verification, differential review; reported ≈5k stars). Provenance: official vendor org. **Verdict: research-resolved — exists and reputable; NOT INSTALLED** pending the full A.0-2 gate + overlap audit vs built-in `/security-review` + Security Guidance (Q1 wk 2; A.2-C1 keeps non-contract skills evaluated on merit). Strongest adopt candidate among the research rows.
+5. **crypto-payments skill** — **NO canonical artifact under that name.** Searches find only adjacent third-party items: generic "payment-gateway-integration" skills (e.g. secondsky/claude-skills, aj-geddes), a vendor-specific CoinVoyage PayKit plugin (integrates a *competitor* gateway — categorically unsuitable as domain guidance for building ours), and exchange-specific payment assistants. **Verdict: research-resolved — identity unresolved; NOT INSTALLED (O4 default).** C5 pin recorded regardless: charter §2.7/§2.9/§2.11 + DESIGN II.2–II.4 + RULES.md are the payments authority; any skill is subordinate-or-reject.
+6. **UI/UX Pro Max** — **EXISTS.** Widely-mirrored community skill (repo `ui-ux-pro-max` et al.; reported ≈100k stars; v2.5.x: 50+ UI styles, 161 palettes, 57 font sets, multi-stack incl. Next.js). Third-party. Org catalog: no listing. **Verdict: research-resolved — NOT INSTALLED** (operator silent). Any Q2 adoption takes the full gate + overlap audit vs official frontend-design (adopt-at-Q2 row). The draft-§37 financial-UI rules go into RULES.md either way (A.1 note).
+7. **TRON MCP** — **EXISTS, OFFICIAL-VENDOR — an update to the design's assumption** (01-stack C2 assumed none exists). Found: the **TronScan MCP Server**, officially launched by TronScan (announcement at support.tronscan.org; user guide mcpdoc.tronscan.org; ≈119 read-oriented tools over blocks/accounts/contracts/transactions/tokens), plus an official "MCP Servers on TRON" page at developers.tron.network. **Verdict: research-resolved — exists with official provenance; NOT INSTALLED** (operator silent; full A.0-2 gate at Q1 wk 2 before any adoption; class READ_ONLY_PUBLIC per 03 §48 if adopted). Until then the pinned lane stands: TronWeb scripts + Tronscan as explorer cross-check, never truth (A.0-4; 02 §31).
+8. **"Claude Security" identity (O3)** — **RESOLVED TO DEFAULT.** Built-in `/security-review` verified in this environment (§2.1); no distinct marketplace listing literally named "Claude Security" was found (what exists instead: Anthropic's official *security-guidance* plugin — already its own A.1 row — and the official marketplace trust-tier docs at code.claude.com/docs/en/plugins/security). **Verdict: the built-in stands; nothing installed** (senior-review O3 default on silence). Row closed unless the operator later names a specific listing.
+
+### 2.3 Per-tool detail records (02 §17 fields, for the audited rows)
+
+Common fields for ALL rows above, recorded once: **install method** = none (nothing installed in Phase 0; future installs are human-executed per 02 §18 after the 9-point gate); **version** = n/a (not installed) except built-ins = bundled with Claude Code 2.1.286; **permissions / MCP access / hooks / filesystem / network** = not granted (nothing installed); built-ins run inside Claude Code's own permission system; **risk assessment** = per-row A.1 Notes + A.3 R1–R8 (testnet-only keys, signer/KMS unreachable, no mainnet broadcast, no gate-weakening); **update strategy** = re-audit at each adoption decision; registry row updated with a dated note (A.0-5). Row-specific repositories: ECC = github.com/affaan-m/everything-claude-code; ToB-general = github.com/trailofbits/skills; TronScan MCP = mcpdoc.tronscan.org (guide) / support.tronscan.org (announcement); UI/UX Pro Max = community repo "ui-ux-pro-max" (mirrors on skill directories); gstack = unresolved (multiple candidates); crypto-payments = unresolved (no canonical artifact).
+
+---
+
+## 3. Graph-tooling verification — the step-3 verdict (P0.T3; 03 §6 / §73 step 3)
+
+**Verdict (2026-10-07, Claude Code 2.1.286): the §6 native pair is NOT supported as specified → the 03 §6 fallback is ADOPTED.** Detail, so nothing is overstated in either direction:
+
+- **`.claude/workflows/` — natively supported.** Official docs (code.claude.com/docs/en/workflows) document **dynamic workflows**: JavaScript orchestration scripts (an exported `meta` block + a body calling `agent()` / `pipeline()` / `parallel()` / `phase()`), saved under `.claude/workflows/` (project) or `~/.claude/workflows/` (personal), run as `/<name>`, managed via `/workflows`. The feature requires ≥ v2.1.154; installed version is 2.1.286; the Workflow tool and the `/workflow-authoring` bundled skill are present in this session (§2.1).
+- **`.claude/graph-state/` — not supported / no evidence.** No documentation, directory convention, or observed feature provides a native persistent graph-state store. Documented run state is **session-scoped**: a run's script + per-agent saved results live under `~/.claude/projects/<session>/` and are resumable **within the same session** (or a resumed copy of it); "intermediate results stay in script variables"; a run accepts **no mid-run user input** ("for sign-off between stages, run each stage as its own workflow"). There is therefore no durable, repo-visible, cross-session substrate for the master goal graph, AWAITING_HUMAN pauses, or long-horizon state.
+- Per A.0-3 (never fabricate) nothing beyond the above is assumed.
+
+**Adopted execution/storage model (03 §6 fallback, verbatim-in-spirit):**
+
+| Concern | Where it lives |
+|---|---|
+| Execution | This environment's **orchestrator + role agents** (01-stack Part C org chart) + **the Workflow tool where useful** — it is available, and fits single-session fan-out/verification runs under the §56 patterns and §57 cost rule |
+| Workflow SPECS (source of record) | **`docs/workflows/*.md`** — the Q1 shortlist (P0.T13), node-contract format per 03 §8 |
+| Long-horizon state | **`docs/IMPLEMENTATION_PLAN.md` + PHASES.md checkboxes + `docs/DECISION_LOG.md`** |
+| Human gates | `docs/HUMAN_GATES.md` (03 §53) — a gated sequence splits into separate runs/sessions at each AWAITING_HUMAN, since native runs cannot pause for sign-off |
+| Parallel runners | **None — prohibited.** No third-party or bespoke graph runner is built or installed (03 §6 rule kept verbatim; A.0-2 would gate any proposal and the prohibition stands regardless) |
+
+**Riders (03 open item 8 / §77):** session-scoped native run state is **rebuildable context** — it may accelerate orchestration, never change a decision (DESIGN II.4.8 analogy). `.claude/workflows/` MAY later hold saved executable scripts *derived from* the `docs/workflows/*.md` specs as a same-session convenience; the markdown spec remains authoritative and divergence is documentation drift (graph 29). If a later Claude Code version adds durable graph-state semantics, this verdict is re-run against the real feature and restated here with a dated note.
+
+---
+
+## 4. Runtime SDK / package / infra dependencies — NOT Claude tools (recorded per P0.T2(c))
+
+These are **Phase-1+ package or procurement dependencies** of the product itself, registered here only so the audit trail is complete (A.2-C7). They are adopted via lockfile + the dependency policy (`docs/DEPENDENCY_POLICY.md`, W1 surface) and the 05-lld §2.4 CI gates — never via plugin install, and no MCP ever substitutes for them in shipped code (A.0-4):
+
+| Dependency | Kind | Enters at | Pin/citation |
+|---|---|---|---|
+| viem | runtime SDK | P1/P2 (chain-adapter) | charter §2.4 |
+| TronWeb v6 | runtime SDK | P2 (watcher-tron) / P3 (energy) | charter §2.4; A.2-C2 |
+| TronGrid / TronStack API keys | RPC vendor keys (Nile dev keys first) | P1.T9 procurement (O1/GD-05) | charter §2.4 two-vendor rule |
+| node-pg-migrate | devDependency + CI | P1.T5 (migrations 001–004) | 04-lld §7.4; DESIGN II.4.9 |
+| OpenAPI toolchain (Spectral, oasdiff-class, codegen, Postman) | devDependency + CI-blocking | P1.T7 | DESIGN II.2.1/II.6.3; DoD 16 |
+| CI security-gate set (gitleaks/trufflehog-class, semgrep, pnpm audit + Socket-class, Renovate) + **custom bundle scanner (we write it)** | CI-blocking | P1.T4 (skeleton fails closed from P0.T4) | 05-lld §2.4; DoD 16 |
+| Terraform + IaC scan | infra + CI-blocking | P1.T3 | charter §2.14; 05-lld §2.4 gate 6 |
+| Playwright (runtime devDependency) | test dependency | P4/P5 (checkout/dashboard E2E) | A.1 scope pin; DESIGN III.4 |
+| k6 | load-test dependency | P6.T4 (pre-GA) | DoD 21; 01-stack open item 5 |
+
+---
+
+## 5. Open operator inputs touching this registry
+
+- **O3** ("Claude Security" identity) — default applied §2.2-8; closed unless the operator names a listing.
+- **O4** (crypto-payments skill identity) — default applied §2.2-5; re-openable with an exact artifact name.
+- Remaining research rows (ECC, ToB-general, UI/UX Pro Max, TRON MCP, gstack) — **resolved to not-installed**; each carries a standing Q1-wk-2 re-decision point *if the operator opts in*, run as: full A.0-2 9-point gate (human-paired) + overlap audit + dated row update here.
