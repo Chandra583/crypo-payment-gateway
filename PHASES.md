@@ -24,7 +24,7 @@ Author: P1 (Implementation Planner, Release Engineer hat), 2026-10-07. Status: *
 
 | # | Name | Maps to (03 §10 M-ids · DESIGN III.2 quarter) | Duration est. (2-eng baseline) | Depends on | Exit gate |
 |---|---|---|---|---|---|
-| 0 | Repo bootstrap | pre-M0 (unified bootstrap, 03 §73) | 2–4 days | Design package + `cryptrum/` present (02 §19) | `BOOTSTRAP_REPORT.md` + **operator approval (STOP)**; §74 checklist complete |
+| 0 | Repo bootstrap | pre-M0 (unified bootstrap, 03 §73) | 2–4 days | Design package + teardown source present at intake (02 §19; both vendored under `docs/design/`, source trees pruned 2026-10-07) | `BOOTSTRAP_REPORT.md` + **operator approval (STOP)**; §74 checklist complete |
 | 1 | Foundations | M0 + M4 + M9 (ledger pulled into Foundations, DESIGN III.1-1) · Q1 | 4–6 wks | Phase 0 approved | Six CI gates blocking; migrations 001–004 applied; posting-library property tests + HMAC golden vectors green in CI |
 | 2 | Chain spine on testnets | M6 + M7 (consumes M4) · Q1 → early Q2 | 6–10 wks (overlaps P1 tail from ~wk 4) | P1.T1–T8; **O1/GD-05**, **O2/GD-10** | **Q1 exit (DESIGN III.2):** `created → confirmed` E2E on 2 EVM testnets with events+outbox rows; then detection live on all 7 testnets |
 | 3 | Money movement | M5 + M12 + M11 (recast per 03 §10 corrections) · Q2 | 6–8 wks (E2 API lane starts during P2) | P2.T6 confirmator; P1.T6 ledger | `created → settled` on all 7 testnets incl. `energy_provisioning` + exercised burn-fallback; `sweep_dwell_seconds` instrumented |
@@ -46,7 +46,7 @@ Author: P1 (Implementation Planner, Release Engineer hat), 2026-10-07. Status: *
 
 **Owner hats / graphs.** Orchestrator + role agents (01-stack Part C). This *is* the bootstrap graph: catalog graph 00, merged into the unified 18-step order (04-catalog §1 row 00 → 03 §73).
 
-**Entry criteria.** Fresh empty repo; `gateway-design/` and `cryptrum/` supplied adjacent to/inside the checkout — **if absent, stop and ask the operator; never reconstruct from memory** (02 §19).
+**Entry criteria.** Fresh empty repo; `gateway-design/` and `cryptrum/` supplied adjacent to/inside the checkout — **if absent, stop and ask the operator; never reconstruct from memory** (02 §19). *(Satisfied at intake; post-approval curation 2026-10-07 removed both source trees — the vendored copies at `docs/design/` and `docs/design/teardown/` are the copy of record, originals recoverable from git history; `docs/INITIAL_AUDIT.md` §8.)*
 
 **Tasks (T1–T18 = unified steps 1–18, 03 §73; content authority per phase = 02-bootstrap §42).**
 
@@ -398,7 +398,7 @@ Each item keeps P1's original question; the binding ruling is appended and has b
 | F15 | P6.T3.S2 | §11 says O11/GD-55 blocks the risk-process runbook content, but Phase 6 never referenced O11 | Low | Cross-reference added |
 | F16 | P7 entry | Pen-test execution fully serialized behind soak completion — avoidable GA-schedule risk | Low | Execution may overlap the soak post-P6.T5; remediation stays the P7 critical path (DoD 19 intact) |
 | F17 | P7 rollback | "Canary rollback per charter §2.14" — §2.14 is the AWS baseline and does not define canary; the S11 lane does | Low | Re-pointed to 01-stack B.3 S11 (+ §2.14 baseline) |
-| F18 | *(design-side — NOT edited here)* `gateway-design/bootstrap/03-graph-os-core.md` §43, INV16 row | Same miscitation as F5 at the source: INV16 cites "Rule 4; 04-lld §4.6" — correct is **§4.7** | Low | **For the orchestrator**: fix in the design package (PHASES.md may not edit `gateway-design/`) |
+| F18 | *(design-side — NOT edited here)* `docs/design/bootstrap/03-graph-os-core.md` §43, INV16 row | Same miscitation as F5 at the source: INV16 cites "Rule 4; 04-lld §4.6" — correct is **§4.7** | Low | **For the orchestrator**: fix in the design package (PHASES.md may not edit the design package; correction of record carried in `docs/INITIAL_AUDIT.md` §7) |
 
 ### 14.2 The ten rulings (one line each; full text in §13)
 

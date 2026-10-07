@@ -21,11 +21,11 @@ Production-grade crypto payment gateway — disclosed short-dwell custody, per-p
 | `.env.example` | Placeholder-only env template, grouped per service |
 | `PHASES.md` | Consolidated build plan / living tracker |
 | `docs/` | Repo docs tree — summarize-and-point (02-bootstrap §19) |
-| `docs/design/` | Vendored, authoritative design package + `teardown/` |
+| `docs/design/` | Vendored, authoritative design package + `teardown/` (verified teardown final + its verification report) |
 | `docs/adr/` | Architecture decision records (decided + GD-bound stubs) |
 | `docs/DECISION_LOG.md` | Live GD register — check here before assuming anything |
-| `cryptrum/` | Competitor teardown source material (vendored copy in `docs/design/teardown/`) |
-| `gateway-design/` | Original design package (vendored copy is the one cited) |
+
+The original `gateway-design/` and `cryptrum/` source trees were removed in the post-approval curation of 2026-10-07 (R-1; operator-approved) — `docs/design/` is the copy of record, and everything removed is recoverable from git history (see `docs/INITIAL_AUDIT.md` §8).
 
 Commands: none yet — the pnpm/Turborepo monorepo lands in Phase 1 (P1.T1.S1); this README gains real build/test commands in that PR.
 
