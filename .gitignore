@@ -1,10 +1,68 @@
-# Stub — hardened in P0.T4 (security baseline) per 05-lld §2.4 / 02-bootstrap §42 P6.
-node_modules/
+# Hardened in P0.T4.S1 (security baseline) — 02-bootstrap §42 P6, §34; 05-lld §2.4; 01-stack A.3 R5.
+# Rule: no env values, key material, seeds, mnemonics, or certificates ever reach git.
+# Testnet seeds included — "they are still keys" (02-bootstrap §34).
+
+# ── Environment files — every variant; only the placeholder template is tracked ──
 .env
 .env.*
+*.env
+*.env.*
 !.env.example
-.DS_Store
-dist/
-coverage/
+
+# ── Key material, seeds, mnemonics, certificates (02-bootstrap §34; A.3 R1/R5) ──
 *.pem
 *.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+*.keystore
+*.jks
+*.asc
+*.gpg
+id_rsa*
+id_ed25519*
+*seed*
+*mnemonic*
+*.secret
+secrets/
+# NOTE: `*seed*` / `*mnemonic*` are deliberate blanket guards. A legitimate secret-free
+# file must not carry these names (the P1.T8.S1 chains/assets file is a *catalog*);
+# any re-include needs an explicit, human-reviewed `!` rule added here.
+
+# ── Dependencies & build output ──
+node_modules/
+dist/
+build/
+out/
+.next/
+.turbo/
+coverage/
+*.tsbuildinfo
+
+# ── Terraform state, plans, variable files (may embed secrets / resource ids) ──
+# (.terraform.lock.hcl is deliberately tracked — provider pinning, DEPENDENCY_POLICY.md)
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.tfvars.example
+.terraform/
+crash.log
+
+# ── Logs & local scratch ──
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+tmp/
+*.tmp
+
+# ── OS / IDE ──
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

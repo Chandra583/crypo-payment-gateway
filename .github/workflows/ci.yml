@@ -1,0 +1,118 @@
+# CI gate skeleton — P0.T4.S1 (02-bootstrap §42 P6, §35; 05-lld §2.4; PHASES.md P0 acceptance).
+#
+# FAILING CLOSED FROM DAY ONE, by design: every gate below exits 1 until its real
+# implementation lands in Phase 1 (P1.T4.S1 security gates; P1.T1.S1 monorepo for
+# lint/typecheck/tests). Do NOT make a job pass by stubbing it green — that is the
+# exact anti-pattern this skeleton exists to prevent (A.3 R4: agents may not weaken
+# gates; changes to this file are human-reviewed PRs).
+#
+# Gate map to 05-lld §2.4:
+#   gate 1 secret scan        -> job: secret-scan
+#   gate 2 dependency audit   -> job: dependency-audit
+#   gate 3 SAST (semgrep)     -> job: sast
+#   gate 4 post-build bundle  -> job: bundle-scan (checkout/dashboard artifacts)
+#   gate 5 headers/CSP test and gate 6 IaC scan need a running app / Terraform tree:
+#   they are added as blocking jobs in P1.T4.S1 / P1.T3.S1 and MUST join the
+#   ci-gates-complete `needs` list when they land.
+# lint-typecheck + tests are the 02-bootstrap §35 baseline lanes (install, lint,
+# format check, typecheck, unit + integration).
+#
+# `ci-gates-complete` is the single required status check for branch protection on
+# `main` (02-bootstrap §34): it fails unless every gate succeeded.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: "Gate 1 — secret scan (05-lld §2.4.1)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history — the gate scans diffs AND history (05-lld §2.4.1)
+      - name: Secret scan (gitleaks/trufflehog-class) — NOT IMPLEMENTED, failing closed
+        run: |
+          echo "::error::TODO(P1.T4.S1): wire gitleaks/trufflehog-class secret scanning over diffs + history (05-lld §2.4 gate 1). Failing closed until implemented."
+          exit 1
+
+  dependency-audit:
+    name: "Gate 2 — dependency/supply-chain audit (05-lld §2.4.2)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: pnpm audit + supply-chain scan — NOT IMPLEMENTED, failing closed
+        run: |
+          echo "::error::TODO(P1.T4.S1): wire 'pnpm install --frozen-lockfile' + 'pnpm audit' (fail on high/critical) + Socket-class scanner on lockfile changes per docs/DEPENDENCY_POLICY.md (05-lld §2.4 gate 2). Failing closed until implemented."
+          exit 1
+
+  sast:
+    name: "Gate 3 — SAST (05-lld §2.4.3)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: semgrep ruleset — NOT IMPLEMENTED, failing closed
+        run: |
+          echo "::error::TODO(P1.T4.S1): wire semgrep ruleset — no dynamic SQL, no process.env in client trees, no dangerouslySetInnerHTML without sanitizer, crypto-misuse rules (05-lld §2.4 gate 3). Failing closed until implemented."
+          exit 1
+
+  lint-typecheck:
+    name: "Lint + typecheck (02-bootstrap §35 baseline)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: turbo lint / format check / tsc — NOT IMPLEMENTED, failing closed
+        run: |
+          echo "::error::TODO(P1.T1.S1): monorepo lands in Phase 1 — wire 'pnpm install --frozen-lockfile' + 'turbo run lint' + format check + 'turbo run typecheck' (Node 22, TS strict). Failing closed until implemented."
+          exit 1
+
+  tests:
+    name: "Unit + integration tests (02-bootstrap §35; DESIGN III.4 L1)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: turbo test — NOT IMPLEMENTED, failing closed
+        run: |
+          echo "::error::TODO(P1.T1.S1/P1.T6.S2/P1.T7.S2): wire 'turbo run test' — unit + integration incl. posting-rule property tests vs the balanced-group trigger and HMAC/webhook golden vectors (DESIGN III.4 layer 1). Never skip or soften a test to pass (RULES.md §8). Failing closed until implemented."
+          exit 1
+
+  bundle-scan:
+    name: "Gate 4 — post-build bundle scan (05-lld §2.4.4)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: checkout/dashboard client-artifact scan — NOT IMPLEMENTED, failing closed
+        run: |
+          echo "::error::TODO(P1.T4.S1): build the custom post-build scanner over checkout/dashboard client artifacts — fail on non-NEXT_PUBLIC_-allowlisted env vars, known secret formats (AWS keys, pk_live_/PEM), high-entropy anomalies (05-lld §2.4 gate 4; teardown E13/C10). Failing closed until implemented."
+          exit 1
+
+  ci-gates-complete:
+    name: "ci-gates-complete (required status aggregator)"
+    runs-on: ubuntu-latest
+    needs:
+      - secret-scan
+      - dependency-audit
+      - sast
+      - lint-typecheck
+      - tests
+      - bundle-scan
+    if: always()
+    steps:
+      - name: Verify every gate succeeded
+        run: |
+          results='${{ join(needs.*.result, ' ') }}'
+          echo "gate results: $results"
+          for r in $results; do
+            if [ "$r" != "success" ]; then
+              echo "::error::At least one blocking gate did not succeed ($results). Gates are un-skippable (A.3 R4; DoD 16)."
+              exit 1
+            fi
+          done
+          echo "All blocking gates green."

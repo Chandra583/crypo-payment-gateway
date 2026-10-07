@@ -1,10 +1,11 @@
 # DEPENDENCY_POLICY.md — supply-chain policy (P0.T4.S1)
 
-**Sources:** `docs/design/bootstrap/02-project-bootstrap.md` §33, §34, §35, §36, §42 P6; `docs/design/05-lld-security-dashboard-ops.md` §2.4 (gate 2); `docs/design/bootstrap/01-stack-and-workflow.md` A.3 (R4, R6); `docs/design/bootstrap/03-graph-os-core.md` §72 (signer isolation note).
+**Sources:** `docs/design/bootstrap/02-project-bootstrap.md` §33, §34, §35, §36, §42 P6; `docs/design/05-lld-security-dashboard-ops.md` §2.4 (gate 2); `docs/design/bootstrap/01-stack-and-workflow.md` A.3 (R4, R6); `docs/design/bootstrap/03-graph-os-core.md` §72 (signer isolation note); `docs/design/00-design-charter.md` §2.4 (pinned stack); `docs/design/bootstrap/04-graph-catalog-roles.md` §2.21 (graph 20, dependency review); `PHASES.md` §3 (P1 graph list). Summarize-and-point per 02-bootstrap §19; the design package wins on divergence.
 
 ## 1. Lockfile-only installs
 
 - All installs go through pnpm with a committed `pnpm-lock.yaml`; CI uses `pnpm install --frozen-lockfile` — a lockfile drift fails the build.
+- **Pinned engines (charter §2.4):** Node 22 LTS via `"engines"` + `engine-strict=true` in `.npmrc`; the exact pnpm version via the root `package.json` `"packageManager"` field (Corepack). CI runs the pinned versions only; a build on an unpinned engine is a defect. Terraform provider versions are pinned via the committed `.terraform.lock.hcl`.
 - No `npm install`, no ad-hoc global installs in CI, no resolution overrides without a recorded reason in the PR description (02-bootstrap §33: "no new libraries without a recorded reason").
 - Every PR that changes the lockfile gets its **lockfile diff inspected** by the reviewer before merge (02-bootstrap §34).
 
@@ -20,8 +21,18 @@ The gate is wired (failing closed) in `.github/workflows/ci.yml` from Phase 0; t
 
 ## 3. High-risk dependency rule
 
+High-risk classes (02-bootstrap §33 "no new libraries without a recorded reason", applied strictest here):
+
+| Class | Examples |
+|---|---|
+| Crypto / signing / key handling | HMAC, hashing, HD derivation, envelope encryption, viem/TronWeb-adjacent signing helpers |
+| Auth / session | password hashing, TOTP, session, CSRF, JWT-anything |
+| Database | drivers, migration tooling, query builders |
+| Network / HTTP egress | HTTP clients, DNS/SSRF-relevant code, RPC transports |
+| Money arithmetic / serialization | big-integer math, decimal handling, (de)serializers on money paths |
+
+- Adding or upgrading **any** dependency in these classes runs **graph 20 (dependency review — 04-graph-catalog-roles §2.21; PHASES.md §3)**: provenance check, changelog/diff read, permission/IO surface review, decision recorded (why, alternative, risk) in the PR. Removal of any unused high-risk dependency is part of the change.
 - **`services/signer` imports only vetted packages** (03-graph-os-core §72): any new or updated dependency in the signer's graph requires a named human reviewer via CODEOWNERS, in the same class as migrations and financial logic (02-bootstrap §34; 05-lld §2.4 gate 6 discipline).
-- Dependencies touching crypto primitives, key handling, HMAC/signature verification, or money arithmetic are high-risk everywhere: adoption requires a recorded decision (why, alternative, risk) in the PR, and removal of any unused high-risk dependency is part of the change.
 - No dependency may be added to satisfy an agent's convenience: tools and packages agents introduce follow the same provenance rule as plugins (01-stack A.3 R6 — registry-listed, decision recorded).
 - Agents MUST NOT weaken, skip, or threshold-loosen this gate (A.3 R4).
 
@@ -30,3 +41,18 @@ The gate is wired (failing closed) in `.github/workflows/ci.yml` from Phase 0; t
 - Smart-contract tooling (OpenZeppelin, Foundry, Slither) — dormant, no contracts in MVP (02-bootstrap §32; GD-12).
 - Packages that read `process.env` into client bundles outside the `NEXT_PUBLIC_` allowlist (05-lld §2.4 gates 3–4).
 - Anything embedding an MCP/agent workflow into shipped application code (02-bootstrap §31).
+
+## 5. Update cadence
+
+- **Security patches:** Renovate-raised PRs for high/critical advisories are triaged within 48 h; they still pass every gate and (for high-risk classes) graph 20 — Renovate is cadence, never a bypass (05-lld §2.4 gate 2).
+- **Routine patch/minor:** weekly Renovate batch, merged only on a green six-gate run.
+- **Major versions:** per-package PR with a recorded decision (02-bootstrap §33); majors in high-risk classes additionally get the graph-20 review and a named human reviewer.
+- **Engines (Node/pnpm/Terraform providers):** deliberate, standalone PRs — never ride a feature change.
+
+## 6. Provenance rules
+
+- **No forks of unknown origin:** only packages published by their canonical maintainer/org on the public npm registry; a fork is adopted only with a recorded decision naming the upstream, the reason, and the maintenance plan (02-bootstrap §33).
+- First-party/official SDKs preferred over community wrappers for vendor integrations (02-bootstrap §18 discipline).
+- Install scripts are denied by default (`pnpm` `onlyBuiltDependencies` allowlist); an exception is a recorded decision.
+- No git/HTTP/tarball dependency sources; registry resolution only, verified by the lockfile integrity hashes.
+- Tools and packages introduced by agents follow the same provenance rule as plugins — registry-listed, decision recorded (01-stack A.3 R6; see also §3 above).
