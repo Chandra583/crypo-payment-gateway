@@ -1,6 +1,8 @@
-# IMPLEMENTATION_PLAN.md — Master goal graph + long-horizon state (SKELETON)
+# IMPLEMENTATION_PLAN.md — Master goal graph + long-horizon state
 
-> **Status: SKELETON (P0.T14, 2026-10-07).** Deposited at unified bootstrap step 14 (03 §73); **completed by the orchestrator at step 17 (P0.T17)**, which adds DESIGN Part III by reference and binds this file to the live tracker. Until then, only the roadmap table, the spine, and the status log below are normative content.
+> **Status: COMPLETE (P0.T14 skeleton 2026-10-07; completed at P0.T17 the same day, orchestrator).** This file is normative: the roadmap view of the persistent master goal graph, the dependency spine, and the append-only status log. **PHASES.md is the tracker body** (binding, P0.T17): phases → tasks → subtasks → checkboxes → evidence; every milestone's definition of done updates both files together.
+
+**DESIGN Part III by reference (execution authority):** III.1 dependency ordering + constraints 1–9 · III.2 quarter plan (2-engineer envelope; months M1–M9 — months, not milestones) · III.3 MVP definition of done (25 items; walked at P7.T3) · III.4 test strategy (4 lanes; built per PHASES P1–P6) · III.5 team split (superseded in practice by the 7-hat agent model, `docs/AGENT_ROLES.md`, with III.5 as the human-capacity envelope). **02 §42 P7 cross-check (done 2026-10-07):** the bootstrap draft's M0–M15 mapping in 02-project-bootstrap §42 P7 is consistent with the table below; P7 remains authoritative for phase execution, this table for the graph-OS audit labels.
 
 **Sources:** `docs/design/bootstrap/03-graph-os-core.md` ("03") §10 (M0–M18 roadmap, authoritative for the label mapping) + §73 step 14; `PHASES.md` §1 (phase overview) + §12 Appendix A (milestone ↔ phase mapping, transcribed below); DESIGN III.1 (dependency spine). Summarize-and-point; execution authority is **always DESIGN Part III**.
 
@@ -54,5 +56,7 @@ Mermaid of record: DESIGN III.1 (not redrawn). Ordering constraints 1–9 (ledge
 | Date | Entry | Evidence / ref |
 |---|---|---|
 | 2026-10-07 | Phase 0 in progress — repo bootstrap underway; P0.T2/T3 audits complete (fallback verdict recorded); graph-OS docs + Q1 workflow shortlist authored | `docs/CLAUDE_CODE_STACK.md` §§2–3; `docs/workflows/` |
-
-<!-- Orchestrator (P0.T17): complete this skeleton — DESIGN Part III by reference, the 02 §42 P7 mapping cross-check, and the PHASES.md tracker-body binding. Then every milestone's definition of done appends a row here. -->
+| 2026-10-07 | P0.T15 validation PASS — roadmap table + 7 workflow specs checked against the III.1 spine (watchers→confirmator→sweeper→TRON; A1 parallel post-S; outbox-before-dispatcher); zero contradictions; 4 design-ruled deviations annotated in-table | this file §§1–2; `docs/workflows/` |
+| 2026-10-07 | P0.T16 security pass — committed tree secret-scan clean (prefix-format doc mentions only); `.env.example` placeholder discipline verified; CI six gates fail-closed (YAML-validated); RULES §10 R1–R8 restated verbatim-in-spirit; INV substances verified in RULES §§2–4 (incl. no-key-export 4.1, confirmed-never-reverts 3.2–3.3). Note: built-in `/security-review` is diff-based — no code diff exists in a docs-only bootstrap; manual equivalent run; the tool gates every PR from Phase 1 (ci + B.4 step 12) | `docs/BOOTSTRAP_REPORT.md` §23 |
+| 2026-10-07 | P0.T17 complete — this file completed and bound to PHASES.md as tracker body | this file header |
+| 2026-10-07 | P0.T18 — `docs/BOOTSTRAP_REPORT.md` issued; **Phase 0 status: AWAITING_HUMAN** (operator approval of the report = the phase's one human gate) | `docs/BOOTSTRAP_REPORT.md` |
