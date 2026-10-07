@@ -1,0 +1,10 @@
+# Stub — hardened in P0.T4 (security baseline) per 05-lld §2.4 / 02-bootstrap §42 P6.
+node_modules/
+.env
+.env.*
+!.env.example
+.DS_Store
+dist/
+coverage/
+*.pem
+*.key
