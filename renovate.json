@@ -1,0 +1,73 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "description": [
+    "Gate 2's cadence component (05-lld §2.4.2: 'Renovate for patch cadence').",
+    "docs/DEPENDENCY_POLICY.md §5 governs: 'Renovate is cadence, never a bypass'",
+    "— every PR it opens still passes the same six blocking gates, and lockfile",
+    "diffs are still reviewer-inspected (§1, RULES.md §11.6)."
+  ],
+  "timezone": "Etc/UTC",
+  "schedule": ["before 6am on monday"],
+  "prConcurrentLimit": 3,
+  "rangeStrategy": "bump",
+  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on monday"] },
+  "vulnerabilityAlerts": {
+    "description": "§5: security patches triaged within 48h — these bypass the weekly batch, not the gates.",
+    "labels": ["security"],
+    "schedule": ["at any time"],
+    "prPriority": 10
+  },
+  "packageRules": [
+    {
+      "description": "§5: routine patch/minor is a weekly batch, merged only on a green six-gate run.",
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "weekly patch batch"
+    },
+    {
+      "description": "§5: majors get their own PR with a recorded decision — never grouped.",
+      "matchUpdateTypes": ["major"],
+      "groupName": null,
+      "labels": ["major", "needs-recorded-decision"]
+    },
+    {
+      "description": "§3 high-risk classes: crypto/signing, auth/session, database, network egress, money arithmetic. These require graph 20 (dependency review) plus a named human reviewer via CODEOWNERS. Renovate must never land them unattended.",
+      "matchPackageNames": [
+        "/crypto/",
+        "/argon2/",
+        "/bcrypt/",
+        "/jose/",
+        "/jsonwebtoken/",
+        "/node-pg-migrate/",
+        "/^pg$/",
+        "/viem/",
+        "/tronweb/",
+        "/ethers/",
+        "/axios/",
+        "/undici/",
+        "/node-fetch/",
+        "/bignumber/",
+        "/decimal/"
+      ],
+      "labels": ["high-risk-dependency", "graph-20-required"],
+      "automerge": false,
+      "reviewersFromCodeOwners": true
+    },
+    {
+      "description": "services/signer imports only vetted packages (03-graph §72): any change in its graph needs a named human reviewer, same class as migrations and financial logic.",
+      "matchFileNames": ["services/signer/package.json"],
+      "labels": ["signer", "codeowners-review-required"],
+      "automerge": false,
+      "reviewersFromCodeOwners": true
+    },
+    {
+      "description": "Engines are deliberate, standalone PRs and never ride a feature change (§5).",
+      "matchDepTypes": ["engines", "packageManager"],
+      "groupName": null,
+      "labels": ["engines", "standalone-pr-required"],
+      "automerge": false
+    }
+  ],
+  "automerge": false,
+  "dependencyDashboard": true
+}

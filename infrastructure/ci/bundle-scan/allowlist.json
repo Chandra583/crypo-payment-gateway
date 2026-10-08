@@ -1,0 +1,19 @@
+{
+  "_comment": [
+    "Gate 4 allowlist (05-lld §2.4.4a: 'allowlist reviewed in PR').",
+    "publicEnvVars: env var names permitted to appear in a CLIENT bundle. A",
+    "NEXT_PUBLIC_ prefix alone is NOT sufficient — the name must be listed here,",
+    "which makes every addition a reviewed event rather than a naming convention.",
+    "entropyAllow: exact literals exempted from the (c) entropy rule. Each entry",
+    "needs a reason in the PR that adds it.",
+    "",
+    "EMPTY IS THE CORRECT STATE AT P1.T4. Measured baseline: apps/{checkout,",
+    "dashboard,admin}/.next/static contain ZERO process.env reads and zero secret",
+    "formats. Any future hit is a regression, not a threshold to tune.",
+    "",
+    ".github/CODEOWNERS owns infrastructure/ via the gate-surface rules, so edits",
+    "here require the named human reviewer (RULES.md §4.4, A.3 R4)."
+  ],
+  "publicEnvVars": [],
+  "entropyAllow": []
+}

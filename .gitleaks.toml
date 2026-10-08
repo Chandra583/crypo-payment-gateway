@@ -1,0 +1,81 @@
+# Gate 1 — secret scanning (05-lld §2.4.1; DoD 16).
+# "gitleaks/trufflehog-class over diffs and history on every PR".
+#
+# Run with the full default ruleset PLUS the gateway-specific credential shapes
+# below, over the complete history (fetch-depth: 0). RULES.md §4.4 / §10.4
+# (A.3 R4): this gate may not be disabled, skipped or threshold-loosened to get
+# a green build, by a human or an agent.
+
+title = "Gateway secret scanning"
+
+[extend]
+# Inherit gitleaks' maintained ruleset (AWS, GCP, Slack, Stripe, PEM, …) rather
+# than re-deriving it. Our own formats are added, never substituted.
+useDefault = true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Gateway-specific credential formats (charter §2.11 / DESIGN IV.3 registry).
+# `pk_live_` / `pk_test_` are deliberately ABSENT: the public key id is designed
+# to be published — it is "safe to log, shown in dashboards and audit lines"
+# (03-lld §1.5). Flagging it would train reviewers to ignore this gate.
+# ─────────────────────────────────────────────────────────────────────────────
+
+[[rules]]
+id = "gateway-api-secret"
+description = "Gateway API secret (sk_live_/sk_test_) — the HMAC signing key"
+regex = '''\bsk_(?:live|test)_[A-Za-z0-9_\-]{20,}'''
+keywords = ["sk_live_", "sk_test_"]
+
+[[rules]]
+id = "gateway-webhook-secret"
+description = "Gateway webhook endpoint secret (whsec_)"
+regex = '''\bwhsec_[A-Za-z0-9_\-]{20,}'''
+keywords = ["whsec_"]
+
+[[rules]]
+id = "gateway-seed-or-mnemonic-phrase"
+description = "BIP39-shaped mnemonic (12–24 lowercase words)"
+regex = '''\b(?:[a-z]{3,8}[ \t]+){11,23}[a-z]{3,8}\b'''
+
+[[rules]]
+id = "gateway-raw-private-key-hex"
+description = "32-byte hex, the shape of a raw secp256k1 private key"
+regex = '''\b(?:0x)?[0-9a-fA-F]{64}\b'''
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ALLOWLIST — three exact strings, and nothing else.
+#
+# docs/design/ publishes *computed* golden vectors: the design shows a worked
+# HMAC example whose signature genuinely verifies, which is only possible if the
+# key is printed. 03-lld §1.4 and DESIGN II.2.2 carry them, and RULES.md §8.5
+# makes those worked examples CI fixtures. They are in git history, so gate 1
+# sees them on every run.
+#
+# These are allowlisted BY EXACT VALUE, not by path. Allowlisting
+# `docs/design/**` would be easier and wrong: a genuinely leaked credential
+# added to a design file later would then pass silently. Scoping to the literal
+# strings keeps the directory protected.
+#
+# These values are published documentation, not live credentials: no account,
+# endpoint or signer accepts them, and they appear in a frozen package whose
+# whole purpose is to be read. Adding a fourth entry here is a reviewed
+# decision — `.gitleaks.toml` is CODEOWNERS-protected.
+# ─────────────────────────────────────────────────────────────────────────────
+
+[allowlist]
+description = "Published, computed golden vectors in the frozen design package"
+regexTarget = "match"
+regexes = [
+  '''whsec_YsTMnQJKnEOWP7wYB7NLx09Lf-Eld4-G''',
+  '''sk_live_sp-LVwjwmUiDMv9vCedEv5excU6aPft6GgIa1pnJwcs''',
+  '''pk_live_01M2YXHZQGWRB8Q1M2JE73J8AR''',
+]
+# Build output and dependencies are regenerated, never reviewed — scanning them
+# produces noise, not signal. Source and docs are never excluded.
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)\.next/''',
+  '''(^|/)dist/''',
+  '''(^|/)\.turbo/''',
+  '''(^|/)pnpm-lock\.yaml$''',
+]

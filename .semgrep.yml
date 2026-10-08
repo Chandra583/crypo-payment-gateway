@@ -1,0 +1,199 @@
+# Gate 3 — SAST (05-lld §2.4.3; DoD 16).
+#
+# §2.4.3 names four rule families verbatim: "no dangerouslySetInnerHTML without
+# sanitizer, no dynamic SQL, no process.env reads in client-side source trees,
+# crypto-misuse rules". All four are below, plus one addition (money-float)
+# whose rationale is recorded on the rule.
+#
+# RULES.md §4.4 / §10.4 (A.3 R4): these rules may not be disabled, skipped or
+# threshold-loosened to get a green build. A `nosemgrep` comment on a money path
+# is a reviewed decision, not a convenience — .semgrep.yml is CODEOWNERS-owned.
+#
+# ⚠ VERIFICATION STATUS AT P1.T4 — do not over-read this file's presence.
+# Verified locally: the YAML parses, and all 9 rules carry id/languages/severity/
+# message plus at least one pattern key.
+# NOT verified locally: semgrep's own rule semantics — pattern syntax,
+# metavariable-regex behaviour, and whether each rule actually matches what its
+# message claims. semgrep is not installed here and the Docker daemon is down, so
+# `semgrep --validate` could not be run (A.0-3: do not fabricate a result).
+# A malformed pattern makes semgrep exit non-zero, so gate 3 fails CLOSED rather
+# than passing silently — but the first real CI run is what confirms these rules
+# fire. Until then, treat rule coverage as asserted, not demonstrated.
+# TODO(first CI run / Docker available): run
+#   semgrep scan --config .semgrep.yml --validate
+# and add a positive-control fixture per rule, the way gates 4 and 5 have
+# deliberately-bad-input tests (RULES §8.11).
+
+rules:
+  # ───────────────────────────────────────────────────────────────────────────
+  # §2.4.3 family 1 — no dangerouslySetInnerHTML without a sanitizer
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: gateway-no-dangerous-inner-html
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      dangerouslySetInnerHTML without a sanitizer. RULES.md §4.15 pins a strict
+      nonce-based CSP with no unsafe-inline; injecting raw HTML defeats it from
+      inside the app. If the content is genuinely trusted and sanitized, wrap it
+      in an explicit sanitizer call so the review sees the boundary.
+    patterns:
+      - pattern: '<$EL dangerouslySetInnerHTML={{ __html: $HTML }} />'
+      - pattern-not: '<$EL dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(...) }} />'
+      - pattern-not: '<$EL dangerouslySetInnerHTML={{ __html: sanitize(...) }} />'
+      - pattern-not: '<$EL dangerouslySetInnerHTML={{ __html: sanitizeHtml(...) }} />'
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # §2.4.3 family 2 — no dynamic SQL
+  # Money tables are read and written under CAS and partial-unique indexes
+  # (RULES.md §6.7, §6.11); string-built SQL defeats both the query planner's
+  # guarantees and parameterisation.
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: gateway-no-template-literal-sql
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      SQL assembled from a template literal with interpolation. Use parameterised
+      queries ($1, $2) — RULES.md §6 and 04-lld §2. On a money path this is also
+      a correctness risk, not only an injection one.
+    patterns:
+      - pattern-either:
+          - pattern: '$CLIENT.query(`...${$X}...`)'
+          - pattern: '$CLIENT.query(`...${$X}...`, ...)'
+          - patterns:
+              - pattern: '$CLIENT.query($Q, ...)'
+              - pattern-inside: '$Q = `...${$X}...`'
+      - metavariable-regex:
+          metavariable: $Q
+          regex: (?i).*(sql|query|stmt).*
+
+  - id: gateway-no-string-concat-sql
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      SQL assembled by string concatenation. Use parameterised queries
+      (RULES.md §6; 04-lld §2).
+    patterns:
+      - pattern-either:
+          - pattern: $CLIENT.query("..." + $X)
+          - pattern: $CLIENT.query("..." + $X, ...)
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # §2.4.3 family 3 — no process.env reads in client-side source trees
+  # This is gate 3's source-level twin of gate 4's artifact-level check. Gate 4
+  # catches what actually shipped; this catches it at authoring time, which is
+  # cheaper to fix. The teardown's E13/C10 lesson is the reason both exist.
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: gateway-no-non-public-env-in-client-tree
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      process.env read in a client-side source tree with a name outside the
+      NEXT_PUBLIC_ allowlist. Client bundles carry zero secrets (RULES.md §4.14);
+      Cryptrum shipped REACT_APP_SECRET_KEY into its public bundle where it keyed
+      the AES helpers (teardown E13/C10). Read it server-side and pass only what
+      the payer projection permits, or add the var to the reviewed allowlist in
+      infrastructure/ci/bundle-scan/allowlist.json.
+    paths:
+      include:
+        - apps/checkout/src/**
+        - apps/dashboard/src/**
+        - apps/admin/src/**
+    patterns:
+      - pattern-either:
+          - pattern: process.env.$NAME
+          - pattern: 'process.env[$NAME]'
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: ^(?!NEXT_PUBLIC_).*
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # §2.4.3 family 4 — crypto misuse
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: gateway-no-math-random-for-secrets
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Math.random() is not cryptographically secure. Session tokens, API
+      secrets, nonces and idempotency keys use crypto.randomBytes /
+      crypto.randomUUID (RULES.md §4.5, §4.12).
+    patterns:
+      - pattern: Math.random()
+      - pattern-inside: 'function $F(...) { ... }'
+      - metavariable-regex:
+          metavariable: $F
+          regex: (?i).*(secret|token|key|nonce|salt|random|id|uuid|session).*
+
+  - id: gateway-no-non-constant-time-secret-compare
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Secret compared with == / === / !==. HMAC signature verification must be a
+      constant-time compare (crypto.timingSafeEqual) — 03-lld §1.3 pins
+      "constant-time compare against every v1= candidate".
+    patterns:
+      - pattern-either:
+          - pattern: $A === $B
+          - pattern: $A == $B
+          - pattern: $A !== $B
+      - metavariable-regex:
+          metavariable: $A
+          regex: (?i).*(signature|hmac|secret|digest|mac|token)(s)?$
+
+  - id: gateway-no-weak-hash-for-security
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      MD5/SHA-1 are not acceptable for any security purpose here. Webhook and API
+      signing are HMAC-SHA256 (charter §2.9, §2.10); passwords are argon2id and
+      session tokens SHA-256 (RULES.md §4.12).
+    pattern-either:
+      - pattern: crypto.createHash("md5")
+      - pattern: crypto.createHash("sha1")
+      - pattern: crypto.createHmac("md5", ...)
+      - pattern: crypto.createHmac("sha1", ...)
+
+  - id: gateway-no-ecb-or-static-iv
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      ECB mode or a hardcoded IV. Envelope encryption under KMS is the pinned
+      mechanism for secrets at rest (RULES.md §4.12; 05-lld §2.2); do not
+      hand-roll a cipher. Cryptrum's bundle-constant AES helper is the
+      anti-pattern (teardown C10).
+    pattern-either:
+      - pattern: 'crypto.createCipheriv("=~/.*-ecb/i", ...)'
+      - pattern: 'crypto.createDecipheriv("=~/.*-ecb/i", ...)'
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # ADDITION beyond §2.4.3's four families, recorded here with its reason.
+  # RULES.md §2.1: monetary amounts MUST be integer base units; "floats MUST NOT
+  # appear in any money path". semgrep is the only gate that can see this at
+  # authoring time — it is not an entropy or secret shape, and tsc will not
+  # object to arithmetic on a number. Added at P1.T4 so it is in force BEFORE
+  # P1.T6 writes the posting library.
+  # ───────────────────────────────────────────────────────────────────────────
+  - id: gateway-no-float-math-on-money
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Floating-point arithmetic on a money-shaped identifier. RULES.md §2.1
+      requires integer base units (BigInt / NUMERIC(78,0)); floats must not
+      appear in any money path. Decimals come from the assets table at the
+      presentation edge only.
+    paths:
+      include:
+        - packages/ledger/**
+        - services/billing/**
+        - services/sweeper/**
+        - services/confirmator/**
+        - services/payout/**
+        - services/pricing/**
+    patterns:
+      - pattern-either:
+          - pattern: parseFloat(...)
+          - pattern: Number.parseFloat(...)
+          - pattern: $A / $B
+          - pattern: $A * $B
+      - metavariable-regex:
+          metavariable: $A
+          regex: (?i).*(amount|balance|fee|price|value|total|minor|base_?units?|gas|overage)(s)?$

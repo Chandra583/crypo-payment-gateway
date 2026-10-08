@@ -1,32 +1,35 @@
-# CI gate skeleton — P0.T4.S1 (02-bootstrap §42 P6, §35; 05-lld §2.4; PHASES.md P0 acceptance).
+# CI — the six blocking security gates + the 02-bootstrap §35 baseline lanes.
 #
-# FAILING CLOSED FROM DAY ONE, by design: every gate below exits 1 until its real
-# implementation lands in Phase 1 (P1.T4.S1 security gates; P1.T1.S1 monorepo for
-# lint/typecheck/tests). Do NOT make a job pass by stubbing it green — that is the
-# exact anti-pattern this skeleton exists to prevent (A.3 R4: agents may not weaken
-# gates; changes to this file are human-reviewed PRs).
+# Authority: 05-lld §2.4 (the six gates, verbatim), DESIGN II.6.3 (Spectral /
+# breaking-change / changelog), 02-bootstrap §35, DoD 16.
 #
-# STATUS 2026-10-08 (P1.T1.S1): the two 02-bootstrap §35 BASELINE lanes are now
-# real — `lint-typecheck` and `tests` run the actual monorepo commands, because
-# the monorepo they were waiting on now exists. They were never security gates.
-# The four security gates below are UNCHANGED and still exit 1; gates 5 and 6 still
-# have no job. `ci-gates-complete` therefore remains RED until P1.T4.S1 (gates
-# 1-6 + Spectral/breaking-change/changelog) and P1.T3.S1 (Terraform tree for
-# gate 6). That red is correct, not a regression — do not "fix" it by softening.
+# A.3 R4 / RULES.md §4.4, §8.1, §10.4 — BINDING ON HUMANS AND AGENTS ALIKE:
+# no job here may be disabled, skipped, made non-blocking, or threshold-loosened
+# to obtain a green build. Re-running until green without a fix is the same
+# violation. Changes to this file are human-reviewed PRs (CODEOWNERS).
 #
-# Gate map to 05-lld §2.4:
-#   gate 1 secret scan        -> job: secret-scan
-#   gate 2 dependency audit   -> job: dependency-audit
-#   gate 3 SAST (semgrep)     -> job: sast
-#   gate 4 post-build bundle  -> job: bundle-scan (checkout/dashboard artifacts)
-#   gate 5 headers/CSP test and gate 6 IaC scan need a running app / Terraform tree:
-#   they are added as blocking jobs in P1.T4.S1 / P1.T3.S1 and MUST join the
-#   ci-gates-complete `needs` list when they land.
-# lint-typecheck + tests are the 02-bootstrap §35 baseline lanes (install, lint,
-# format check, typecheck, unit + integration).
+# STATUS 2026-10-08 (P1.T4.S1 — gates implemented):
+#   gate 1 secret scan      -> secret-scan        REAL (gitleaks, diffs+history)
+#   gate 2 dependency audit -> dependency-audit   REAL (pnpm audit + Renovate)
+#   gate 3 SAST             -> sast               REAL (semgrep, .semgrep.yml)
+#   gate 4 bundle scan      -> bundle-scan        REAL (our scanner, post-build)
+#   gate 5 headers/CSP      -> headers-csp        REAL (asserts live responses)
+#   gate 6 IaC scan         -> iac-scan           FAILS CLOSED — needs the
+#                              Terraform tree from P1.T3.S1. Wired and in
+#                              `needs`, so it blocks; it is unimplemented,
+#                              not merely red.
+#   Spectral + breaking-change + changelog -> api-contract  FAILS CLOSED —
+#                              needs packages/api-contract/openapi.yaml (P1.T7).
+#   baseline lanes          -> lint-typecheck, tests   REAL since P1.T1.
 #
-# `ci-gates-complete` is the single required status check for branch protection on
-# `main` (02-bootstrap §34): it fails unless every gate succeeded.
+# So `ci-gates-complete` stays RED until P1.T3 and P1.T7 land. That is correct
+# and deliberate: a gate with no subject fails rather than pretends.
+#
+# HARDENING REQUIRED BEFORE THESE GATES ARE TRUSTED FOR RELEASE:
+# the third-party actions below are pinned by TAG, not by commit SHA, and tags
+# are mutable by their owner. Pin each to a full 40-character SHA — look them up
+# from the upstream repositories; do not guess (A.0-3: never invent commands or
+# versions). Tracked for P6 security hardening.
 
 name: ci
 
@@ -45,38 +48,79 @@ permissions:
   contents: read
 
 jobs:
+  # ───────────────────────────────── GATE 1 ─────────────────────────────────
   secret-scan:
     name: 'Gate 1 — secret scan (05-lld §2.4.1)'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # full history — the gate scans diffs AND history (05-lld §2.4.1)
-      - name: Secret scan (gitleaks/trufflehog-class) — NOT IMPLEMENTED, failing closed
-        run: |
-          echo "::error::TODO(P1.T4.S1): wire gitleaks/trufflehog-class secret scanning over diffs + history (05-lld §2.4 gate 1). Failing closed until implemented."
-          exit 1
+          fetch-depth: 0 # full history — §2.4.1 scans diffs AND history
+      # Config at .gitleaks.toml: gitleaks' default ruleset plus the gateway
+      # credential shapes, and an allowlist of exactly three published golden
+      # vectors BY VALUE (not by path), so docs/design/ stays protected against
+      # a genuinely leaked credential added later.
+      - name: gitleaks (diffs + full history)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITLEAKS_CONFIG: .gitleaks.toml
+          # Org-owned repos: gitleaks-action requires GITLEAKS_LICENSE. If that
+          # is unavailable, replace this step with a pinned gitleaks binary
+          # release plus checksum verification — do not drop the gate.
 
+  # ───────────────────────────────── GATE 2 ─────────────────────────────────
   dependency-audit:
     name: 'Gate 2 — dependency/supply-chain audit (05-lld §2.4.2)'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: pnpm audit + supply-chain scan — NOT IMPLEMENTED, failing closed
+      - name: Enable Corepack
+        run: corepack enable pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install (lockfile-only — drift fails the build)
+        run: pnpm install --frozen-lockfile # docs/DEPENDENCY_POLICY.md §1
+      # §2 pins the threshold: fail on high/critical without a recorded,
+      # time-boxed exception. One override is in force and registered in
+      # DEPENDENCY_POLICY §1 (next>postcss, scoped and pinned).
+      - name: pnpm audit (fail on high/critical)
+        run: pnpm audit --audit-level high
+      - name: Lockfile integrity — registry resolution only
         run: |
-          echo "::error::TODO(P1.T4.S1): wire 'pnpm install --frozen-lockfile' + 'pnpm audit' (fail on high/critical) + Socket-class scanner on lockfile changes per docs/DEPENDENCY_POLICY.md (05-lld §2.4 gate 2). Failing closed until implemented."
-          exit 1
+          # DEPENDENCY_POLICY §6: "No git/HTTP/tarball dependency sources;
+          # registry resolution only, verified by the lockfile integrity hashes."
+          if grep -nE '(tarball:|resolution: \{ *(directory|git|tarball))' pnpm-lock.yaml; then
+            echo "::error::Non-registry dependency source in pnpm-lock.yaml (DEPENDENCY_POLICY §6)."
+            exit 1
+          fi
+          echo "All resolutions are registry + integrity-hashed."
+      # Renovate supplies patch cadence (renovate.json) and is "cadence, never a
+      # bypass" (§5) — its PRs pass these same gates. §2.4.2 also names a
+      # Socket-class supply-chain scanner, which needs an account/token and is
+      # therefore operator procurement. Surfaced, not silently dropped.
+      - name: Socket-class supply-chain scanner — NOT PROCURED (recorded)
+        run: |
+          echo "::warning::§2.4.2 also names a Socket-class supply-chain scanner (install-script, typosquat and maintainer-change detection). It requires an account/token = operator procurement. pnpm audit plus the lockfile-source check above are in force meanwhile. Recorded in docs/CLAUDE_CODE_STACK.md — not a silent omission."
 
+  # ───────────────────────────────── GATE 3 ─────────────────────────────────
   sast:
     name: 'Gate 3 — SAST (05-lld §2.4.3)'
     runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
     steps:
       - uses: actions/checkout@v4
-      - name: semgrep ruleset — NOT IMPLEMENTED, failing closed
-        run: |
-          echo "::error::TODO(P1.T4.S1): wire semgrep ruleset — no dynamic SQL, no process.env in client trees, no dangerouslySetInnerHTML without sanitizer, crypto-misuse rules (05-lld §2.4 gate 3). Failing closed until implemented."
-          exit 1
+      # .semgrep.yml carries §2.4.3's four named families — no
+      # dangerouslySetInnerHTML without a sanitizer, no dynamic SQL, no
+      # non-public process.env in client trees, crypto misuse — plus one
+      # recorded addition: no float arithmetic on money identifiers
+      # (RULES §2.1), in force before P1.T6 writes the posting library.
+      - name: semgrep ruleset
+        run: semgrep scan --config .semgrep.yml --error --metrics=off .
 
+  # ───────────────────── baseline lanes (02-bootstrap §35) ─────────────────────
   lint-typecheck:
     name: 'Lint + typecheck (02-bootstrap §35 baseline)'
     runs-on: ubuntu-latest
@@ -91,7 +135,7 @@ jobs:
           node-version-file: .nvmrc # charter §2.4 Node 22 LTS; engineStrict enforces it
           cache: pnpm
       - name: Install (lockfile-only — drift fails the build)
-        run: pnpm install --frozen-lockfile # docs/DEPENDENCY_POLICY.md §1
+        run: pnpm install --frozen-lockfile
       - name: Format check
         run: pnpm run format:check
       - name: Lint
@@ -113,45 +157,106 @@ jobs:
       - name: Install (lockfile-only)
         run: pnpm install --frozen-lockfile
       # This explicit build is what actually makes dist/ exist, NOT turbo's
-      # dependsOn: `^build` is TOPOLOGICAL, and at P1.T1 no workspace depends on
-      # another, so `^build` resolves to nothing for all 20 packages. Do not drop
-      # this step on the assumption that `turbo run test` will build first — it
-      # won't until P1.T2 introduces the first cross-package import and gives
-      # turbo a real graph to walk.
+      # dependsOn: `^build` is TOPOLOGICAL, and no workspace yet depends on
+      # another, so `^build` resolves to nothing for all 20 packages. Do not
+      # drop this step assuming `turbo run test` builds first — it won't until
+      # P1.T2 introduces the first cross-package import.
       - name: Build (explicit — turbo's `^build` graph is still empty, see note)
         run: pnpm run build
-      # `turbo run test` fans out across every workspace, so the L1 classes still
-      # to come — posting-rule property tests vs the balanced-group trigger
-      # (P1.T6.S2) and the HMAC/webhook golden vectors (P1.T7.S2) — are picked up
-      # automatically as their packages gain them. No job change needed then.
+      # `turbo run test` fans out across every workspace, so the L1 classes
+      # still to come — posting-rule property tests vs the balanced-group
+      # trigger (P1.T6.S2) and the HMAC/webhook golden vectors (P1.T7.S2) — are
+      # picked up automatically as their packages gain them.
       # RULES.md §8.1: never skip or soften a test to get this green.
-      - name: Test
+      - name: Test (workspaces)
         run: pnpm run test
+      # Gate 4's scanner lives outside the pnpm workspace (CI tooling, not
+      # product code) so turbo does not see it. RULES §8.11 requires gates be
+      # proven blocking with deliberately-bad inputs — these are that proof.
+      - name: Test (gate 4 scanner — §8.11 blocking proof)
+        run: node --test infrastructure/ci/bundle-scan/scan.test.mjs
+      - name: Test (gate 5 header checker)
+        run: node --test infrastructure/ci/headers-check/check.test.mjs
 
+  # ───────────────────────────────── GATE 4 ─────────────────────────────────
   bundle-scan:
     name: 'Gate 4 — post-build bundle scan (05-lld §2.4.4)'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # FINDINGS FROM P1.T1 (2026-10-08), measured against the first real builds and
-      # recorded here so T4 need not rediscover them:
-      #  1. SCOPE THE SCAN TO `.next/static/**`, not all of `.next/**`. 05-lld §2.4.4
-      #     says "client artifact", and the split is load-bearing: in the P1.T1 builds
-      #     `.next/static` (15 js files) had ZERO `process.env` refs, while
-      #     `.next/server` (18 js files) had 14 — every one a Next framework internal
-      #     (__NEXT_BUILD_ID, NEXT_OTEL_*, NEXT_PRIVATE_*,
-      #     NEXT_SERVER_ACTIONS_ENCRYPTION_KEY, PORT, VERCEL). Server chunks never
-      #     reach a browser; scanning them fails every build on framework noise.
-      #  2. If the scan is ever widened past static/, the §2.4.4(a) allowlist needs a
-      #     reviewed FRAMEWORK baseline, not just our own NEXT_PUBLIC_ vars.
-      #  3. Regression baseline: at P1.T1 the client bundles held no env refs, no
-      #     secret formats (sk_live_/pk_live_/whsec_/AKIA/PEM) and no key vocabulary.
-      #     A future hit is a real regression, not a threshold to tune.
-      - name: checkout/dashboard client-artifact scan — NOT IMPLEMENTED, failing closed
+      - name: Enable Corepack
+        run: corepack enable pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install (lockfile-only)
+        run: pnpm install --frozen-lockfile
+      # POST-BUILD by definition — §2.4.4 walks real client artifacts. The
+      # scanner exits 2 when .next/static is missing, so a skipped build can
+      # never look like a pass.
+      - name: Build client artifacts
+        run: pnpm run build
+      - name: Scan checkout/dashboard/admin client bundles
+        run: node infrastructure/ci/bundle-scan/scan.mjs apps/checkout apps/dashboard apps/admin
+      # Scope note (measured at P1.T1): .next/static had ZERO process.env reads;
+      # .next/server had 14, all Next framework internals that never reach a
+      # browser. §2.4.4 says "client artifact" — scanning server/ would fail
+      # every build on framework noise. See the scanner's README.
+
+  # ───────────────────────────────── GATE 5 ─────────────────────────────────
+  headers-csp:
+    name: 'Gate 5 — headers/CSP integration test (05-lld §2.4.5)'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable Corepack
+        run: corepack enable pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install (lockfile-only)
+        run: pnpm install --frozen-lockfile
+      - name: Build
+        run: pnpm run build
+      # Asserts against LIVE responses, not config files — §2.4.5 says
+      # "integration test ... on every response".
+      - name: Assert security headers on every app
+        run: node infrastructure/ci/headers-check/check.mjs
+      # SCOPE, stated so a green tick here is not over-read. §4.15 pins a
+      # NONCE-based CSP. Measured: a Next App Router page emits 6 inline
+      # <script> tags (RSC flight payload), so `script-src 'self'` breaks
+      # hydration and 'unsafe-inline' is forbidden outright. Until per-request
+      # nonce middleware lands with real pages (P4/P5), the enforcing CSP covers
+      # only the non-script directives and the full strict policy ships
+      # Report-Only. The checker asserts 'unsafe-inline' is in NEITHER header.
+      # Cookie attributes (§4.5) are asserted once sessions exist.
+      # TODO(P4/P5): add the nonce assertion.
+
+  # ───────────────────────────────── GATE 6 ─────────────────────────────────
+  iac-scan:
+    name: 'Gate 6 — IaC scan (05-lld §2.4.6)'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Terraform plan scan — NOT IMPLEMENTED, failing closed
         run: |
-          echo "::error::TODO(P1.T4.S1): build the custom post-build scanner over checkout/dashboard client artifacts — fail on non-NEXT_PUBLIC_-allowlisted env vars, known secret formats (AWS keys, pk_live_/PEM), high-entropy anomalies (05-lld §2.4 gate 4; teardown E13/C10). Failing closed until implemented."
+          echo "::error::TODO(P1.T3.S1, then wire here): gate 6 needs infrastructure/terraform/ to exist before it can scan anything. Required: a tfsec/Checkov-class scan of the Terraform PLAN for public-S3 and open-SG regressions, plus OPA/Conftest-class policy-as-code over the signer no-egress subnet rules (05-lld §2.4.6; charter §2.14; A.3 R2). The CODEOWNERS second-review half is already in force via .github/CODEOWNERS /infrastructure/terraform/. Failing closed until implemented."
           exit 1
 
+  # ────────────── DESIGN II.6.3 — spec-first contract enforcement ──────────────
+  api-contract:
+    name: 'Spectral + OpenAPI breaking-change + changelog (DESIGN II.6.3)'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Contract gates — NOT IMPLEMENTED, failing closed
+        run: |
+          echo "::error::TODO(P1.T7.S1, then wire here): these three need packages/api-contract/openapi.yaml to exist. (1) Spectral lint; (2) oasdiff-class breaking-change detection — /v1 is additive-only (DESIGN II.2.1); (3) changelog enforcement — CI enforces spec-diff => changelog-diff (II.6.3). Failing closed until implemented."
+          exit 1
+
+  # ────────────────────────── required status check ──────────────────────────
   ci-gates-complete:
     name: 'ci-gates-complete (required status aggregator)'
     runs-on: ubuntu-latest
@@ -162,6 +267,9 @@ jobs:
       - lint-typecheck
       - tests
       - bundle-scan
+      - headers-csp
+      - iac-scan
+      - api-contract
     if: always()
     steps:
       - name: Verify every gate succeeded
