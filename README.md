@@ -25,6 +25,7 @@ Production-grade crypto payment gateway — disclosed short-dwell custody, per-p
 | `.env.example` | Placeholder-only env template, grouped per service |
 | `PHASES.md` | Consolidated build plan / living tracker |
 | `docs/` | Repo docs tree — summarize-and-point (02-bootstrap §19) |
+| `docs/flow/` | Flow-diagram index: points at the 40-diagram atlas for flows that already exist, and holds the two authored in Mermaid (payment lifecycle, truth model). Carries the sync triggers |
 | `docs/design/` | Vendored, authoritative design package + `teardown/` (verified teardown final + its verification report) |
 | `docs/adr/` | Architecture decision records (decided + GD-bound stubs) |
 | `docs/DECISION_LOG.md` | Live GD register — check here before assuming anything |

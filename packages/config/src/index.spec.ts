@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PACKAGE_NAME } from './index';
+import { PACKAGE_NAME } from './index.js';
 
 describe('@gateway/config', () => {
   it('builds and exports its identity', () => {

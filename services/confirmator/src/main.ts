@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
-import { AppModule } from './app.module';
+import { AppModule } from './app.module.js';
 
 /** Local defaults only. Real deployments inject PORT/HOST (charter §2.14, ECS task env). */
 const DEFAULT_PORT = 3012;

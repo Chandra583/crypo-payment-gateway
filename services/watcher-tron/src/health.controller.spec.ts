@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HealthController, SERVICE_NAME } from './health.controller';
+import { HealthController, SERVICE_NAME } from './health.controller.js';
 
 describe('watcher-tron health', () => {
   it('reports ok under its canonical service name', () => {

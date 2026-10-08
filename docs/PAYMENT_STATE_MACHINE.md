@@ -6,6 +6,8 @@
 
 **Supersession:** This doc summarizes; docs/design/ governs until an explicit supersession note appears here.
 
+**Diagram:** `docs/flow/payment-lifecycle.md` draws this machine (Mermaid `stateDiagram-v2`, full fidelity incl. the branch edges and the three reorg reverts). **This file remains the authority for facts** — states, codes, invariants, writer map, the per-state checklist; the diagram defers to it and must be regenerated in the same change that alters the machine (`PHASES.md` §0 diagram sync).
+
 ## Canonical states (charter §2.7 — permitted verbatim reproduction)
 
 `created → pending → detected → confirming → confirmed → sweeping → settled`, with branch states `underpaid`, `overpaid` (resolution sub-flow), `expired`, `failed`. TRON inserts **`energy_provisioning`** between `confirmed` and `sweeping`. Payout machine: `created → approved → queued → signed → broadcast → confirming → confirmed | failed` (approval = maker-checker, Phase-2 active). Numeric codes + labels per DESIGN II.2.3; terminal = `settled`, `expired`, `failed`; codes 8–9 reserved.

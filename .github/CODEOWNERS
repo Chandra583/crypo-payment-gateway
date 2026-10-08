@@ -7,16 +7,15 @@
 # [signer] path"); docs/DEPENDENCY_POLICY.md §3 (signer dependency changes).
 #
 # ############################################################################
-# TODO(push): @OPERATOR-HANDLE IS A PLACEHOLDER, NOT A REAL GITHUB ACCOUNT.
+# Handle resolved to @Chandra583 on 2026-10-08, when the remote was created
+# (origin -> github.com/Chandra583/crypo-payment-gateway) and main was pushed.
 #
-# Replace it with the operator's real handle in the same change that creates the
-# GitHub remote. Until then this file documents the policy but CANNOT enforce it:
-# CODEOWNERS is evaluated by GitHub on pull requests, so with no remote there is
-# nothing to evaluate it. Two consequences worth stating plainly:
-#   1. Every path below is currently unprotected in practice.
-#   2. Branch protection on `main` must ALSO require the `ci-gates-complete`
-#      status and "require review from Code Owners" — neither can be set from
-#      inside the repo (docs/BOOTSTRAP_REPORT.md §15; RULES.md §11.2).
+# STILL REQUIRED ON THE GITHUB SIDE — neither can be set from inside the repo
+# (docs/BOOTSTRAP_REPORT.md §15; RULES.md §11.2):
+#   1. Branch protection on `main` requiring the `ci-gates-complete` status.
+#      NOTE it is RED until P1.T4 implements the gates, so enabling this will
+#      block merges until then. That is the intended behaviour, not a misconfig.
+#   2. "Require review from Code Owners", or the rules below still bind nobody.
 # ############################################################################
 
 # Default: no implicit owner. Specific rules below are deliberate, not inherited.
@@ -24,18 +23,18 @@
 # --- Money zone: the sole key custodian. Nothing here merges on agent review. ---
 # `signer` is the only service that touches key material (charter §2.6), sits in a
 # no-egress subnet, and is never agent-reachable (RULES.md §10.2 / A.3 R2).
-/services/signer/                   @OPERATOR-HANDLE
+/services/signer/                   @Chandra583
 
 # --- Ledger: R1-R9 are the only ways money appears; entries are append-only ---
-/packages/ledger/                   @OPERATOR-HANDLE
+/packages/ledger/                   @Chandra583
 
 # --- Migrations: forward-only, expand/contract, human-reviewed without exception ---
-/migrations/                        @OPERATOR-HANDLE
+/migrations/                        @Chandra583
 
 # --- Gate and policy surfaces agents may never weaken (RULES.md §4.4, A.3 R4) ---
-/.github/workflows/                 @OPERATOR-HANDLE
-/.github/CODEOWNERS                 @OPERATOR-HANDLE
-/infrastructure/terraform/          @OPERATOR-HANDLE
+/.github/workflows/                 @Chandra583
+/.github/CODEOWNERS                 @Chandra583
+/infrastructure/terraform/          @Chandra583
 
 # --- Agent permission + dependency surfaces ---
 # .claude/settings.json decides which commands an agent may run WITHOUT a prompt.
@@ -43,22 +42,25 @@
 # mergeable on agent review alone, while a one-line edit to .claude/rules/ beside it
 # is not. RULES.md §11.6 likewise requires every lockfile diff to be inspected by a
 # named reviewer, so the manifest + lockfile are owned too.
-/.claude/settings.json              @OPERATOR-HANDLE
-/package.json                       @OPERATOR-HANDLE
-/pnpm-lock.yaml                     @OPERATOR-HANDLE
-/pnpm-workspace.yaml                @OPERATOR-HANDLE
-/.npmrc                             @OPERATOR-HANDLE
+/.claude/settings.json              @Chandra583
+/package.json                       @Chandra583
+/pnpm-lock.yaml                     @Chandra583
+/pnpm-workspace.yaml                @Chandra583
+/.npmrc                             @Chandra583
 
 # --- Build-gate config: these feed turbo's globalDependencies, so weakening one
 # --- changes every task's hash. Treated as gate surface (RULES.md §4.4, A.3 R4).
-/turbo.json                         @OPERATOR-HANDLE
-/tsconfig.base.json                 @OPERATOR-HANDLE
-/eslint.config.mjs                  @OPERATOR-HANDLE
+/turbo.json                         @Chandra583
+/tsconfig.base.json                 @Chandra583
+/eslint.config.mjs                  @Chandra583
 
 # --- Governance: the documents that bind everything else ---
-/CLAUDE.md                          @OPERATOR-HANDLE
-/RULES.md                           @OPERATOR-HANDLE
-/.claude/rules/                      @OPERATOR-HANDLE
-/docs/design/                       @OPERATOR-HANDLE
-/docs/DEPENDENCY_POLICY.md          @OPERATOR-HANDLE
-/.gitignore                         @OPERATOR-HANDLE
+/CLAUDE.md                          @Chandra583
+/RULES.md                           @Chandra583
+/.claude/rules/                      @Chandra583
+/docs/design/                       @Chandra583
+/docs/DEPENDENCY_POLICY.md          @Chandra583
+/.gitignore                         @Chandra583
+
+# --- Flow diagrams: the sync rule is a definition-of-done item (PHASES.md §0) ---
+/docs/flow/                         @Chandra583
