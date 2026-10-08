@@ -123,6 +123,23 @@ These are **Phase-1+ package or procurement dependencies** of the product itself
 | Terraform + IaC scan | infra + CI-blocking | P1.T3 | charter §2.14; 05-lld §2.4 gate 6 |
 | Playwright (runtime devDependency) | test dependency | P4/P5 (checkout/dashboard E2E) | A.1 scope pin; DESIGN III.4 |
 | k6 | load-test dependency | P6.T4 (pre-GA) | DoD 21; 01-stack open item 5 |
+| **pnpm + Turborepo + TypeScript + NestJS + Next.js + React** | runtime/build, **charter-pinned** | **P1.T1 (landed 2026-10-08)** | charter §2.4 — pinned, not chosen here. Versions: pnpm 11.13.0 (Corepack), turbo 2.11.7, TypeScript 5.9.3, NestJS 12.1.2, Next.js **15**.x (charter pins the major), React 19.3.0 |
+| **Vitest** | test runner, devDependency + CI `tests` lane | **P1.T1 (landed 2026-10-08)** | **Not pinned by the design** — see the §4.1 decision below. v5.0.3 |
+| **ESLint + typescript-eslint + @eslint/js** | lint, devDependency + CI `lint-typecheck` lane | **P1.T1 (landed 2026-10-08)** | **Not pinned by the design** — §4.1. eslint 10.12.0, typescript-eslint 8.71.1, @eslint/js 10.0.1 |
+| **Prettier** | format check, devDependency + CI | **P1.T1 (landed 2026-10-08)** | **Not pinned by the design** — §4.1. v3.9.9 |
+
+### 4.1 P1.T1 toolchain decisions (the rows above that the design does NOT pin)
+
+Recorded here because CLAUDE.md's never-do list and RULES.md §10.6 require a registry row with the decision for any tool adopted in this repo. These are **devDependencies inside the pinned stack**, not Claude plugins/skills/MCPs, so the A.0-2 9-point gate (which governs agent tooling) does not apply; `docs/DEPENDENCY_POLICY.md` §1/§2/§6 does, and each is registry-published by its canonical maintainer, lockfile-pinned, and covered by the blocking audit gate.
+
+| Choice | Alternative considered | Why this one |
+|---|---|---|
+| **Vitest 5** | Jest (NestJS's scaffold default) | One runner across all 20 workspaces incl. the Next apps; native TS/ESM so no extra transform config; it is what the Phase-1 property tests (`fast-check` at P1.T2/T6) ride on. Jest would need per-workspace transform setup and a second config system for the Next side. **The design names no runner** (`grep -rin 'vitest\|jest' docs/design/ RULES.md` → zero hits), so this is a free choice and this row is its record. |
+| **ESLint 10** | ESLint 9 | 9.x is **deprecated on npm** ("This version is no longer supported") and sits on the `maintenance` dist-tag. Adopting a deprecated major into a brand-new foundation is the worse option. |
+| **typescript-eslint 8.71.1, type-checked preset** | plain `recommended` | semgrep (gate 3) cannot do type-aware promise analysis, and a dropped `await` on a ledger insert is precisely the defect that makes a double-entry write silently not happen. Verified non-vacuous: `no-floating-promises` fires on a probe. |
+| **TypeScript 5.9.3** | TypeScript 7.0.2 (current `latest`) | **Blocked by the toolchain, not by caution:** `typescript-eslint@8.71.1` peers `typescript >=4.8.4 <6.1.0`. TS 7 would mean no type-aware linting. Revisit when typescript-eslint supports it. |
+| **Prettier 3.9.9** | none seriously | Format check is a CI lane (02-bootstrap §35). Markdown is excluded from its scope deliberately — reformatting hand-written governance prose would be speculative cleanup (RULES.md §1.9). |
+| **`@types/node` 22.x** | `latest` (26.x) | Must track the **Node 22** runtime (charter §2.4). "Newest" would be wrong here. |
 
 ---
 

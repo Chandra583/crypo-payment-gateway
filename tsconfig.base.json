@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "_comment": [
+    "Shared TypeScript strictness for every workspace (P1.T1.S1: 'Node 22, TS strict config').",
+    "The design package pins no tsconfig flags, so this file is the recorded choice.",
+    "MODULE SETTINGS ARE DELIBERATELY ABSENT: NestJS services need decorator metadata",
+    "and node module resolution, Next.js apps need bundler resolution and JSX. Each",
+    "workspace sets those itself and inherits only the type-safety flags from here.",
+    "NOTE on verbatimModuleSyntax: deliberately NOT enabled. It can elide a type-only",
+    "import that emitDecoratorMetadata still needs at runtime, which breaks NestJS DI in",
+    "ways that typecheck clean. isolatedModules gives most of the benefit without that",
+    "footgun. Revisit only with a test proving Nest DI still resolves."
+  ],
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "moduleDetection": "force",
+    "isolatedModules": true,
+
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "forceConsistentCasingInFileNames": true,
+
+    "skipLibCheck": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "pretty": true
+  },
+  "exclude": ["node_modules", "dist", ".next", ".turbo", "coverage"]
+}

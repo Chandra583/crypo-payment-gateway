@@ -1,0 +1,15 @@
+# The vendored design package is FROZEN (02-bootstrap §19) — never reformatted.
+docs/design/
+
+# Markdown is hand-formatted prose (governance docs, ADRs, the plan of record).
+# Reformatting it would be speculative cleanup and would bury real diffs in noise
+# (RULES.md §1.9: no speculative cleanup, no unrelated rewrites).
+**/*.md
+
+# Generated / vendored
+pnpm-lock.yaml
+**/dist/
+**/.next/
+**/.turbo/
+**/coverage/
+**/node_modules/

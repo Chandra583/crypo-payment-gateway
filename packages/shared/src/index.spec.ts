@@ -1,0 +1,8 @@
+import { describe, expect, it } from 'vitest';
+import { PACKAGE_NAME } from './index';
+
+describe('@gateway/shared', () => {
+  it('builds and exports its identity', () => {
+    expect(PACKAGE_NAME).toBe('@gateway/shared');
+  });
+});

@@ -1,6 +1,6 @@
 # HUMAN_GATES.md — The G1–G8 human gate system, mapped to this project
 
-**Sources:** `docs/design/bootstrap/03-graph-os-core.md` ("03") §53 (authoritative gate table — G-numbering is G1's), 05-lld §6.3–§6.4 (dual control, view-as), DESIGN III.2 gate criteria + III.3 DoD, `docs/design/bootstrap/senior-review.md` §6 (operator items). Summarize-and-point. Authored at P0.T11, 2026-10-07. Statuses below are as of 2026-10-07; AWAITING_HUMAN tasks in PHASES.md name these gates.
+**Sources:** `docs/design/bootstrap/03-graph-os-core.md` ("03") §53 (authoritative gate table — G-numbering is G1's), 05-lld §6.3–§6.4 (dual control, view-as), DESIGN III.2 gate criteria + III.3 DoD, `docs/design/bootstrap/senior-review.md` §6 (operator items). Summarize-and-point. Authored at P0.T11, 2026-10-07. **Statuses are as of 2026-10-08** (the §1 table's column header still reads 2026-10-07 for the rows unchanged since then; the Phase-0 gate in §2 was closed 2026-10-08). AWAITING_HUMAN tasks in PHASES.md name these gates.
 
 ## 0. What graphs/agents may and may not do (03 §53, kept verbatim)
 

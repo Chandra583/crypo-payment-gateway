@@ -1,5 +1,35 @@
 {
   "$schema": "https://turbo.build/schema.json",
-  "_comment": "Placeholder — task pipeline defined in Phase 1 (P1 Foundations); no product code exists in Phase 0.",
-  "tasks": {}
+  "ui": "stream",
+  "//": "agentGuidance=false declines turbo's auto-written root AGENTS.md. Rationale in CLAUDE.md 'Agent-guidance files'. Reversible: drop the key.",
+  "agentGuidance": false,
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "inputs": ["src/**", "tsconfig*.json", "next.config.mjs", "package.json"]
+    },
+    "typecheck": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "lint": {
+      "outputs": []
+    },
+    "test": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "format:check": {
+      "outputs": []
+    }
+  },
+  "globalDependencies": [
+    "tsconfig.base.json",
+    "eslint.config.mjs",
+    ".prettierrc.json",
+    ".prettierignore",
+    ".npmrc",
+    "pnpm-workspace.yaml"
+  ]
 }

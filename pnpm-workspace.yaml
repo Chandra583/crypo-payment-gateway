@@ -2,9 +2,9 @@
 # integrations/woocommerce is deliberately absent: it is PHP and explicitly
 # "outside the TS workspace" (§72), with its own CI lane.
 packages:
-  - "apps/*"
-  - "services/*"
-  - "packages/*"
+  - 'apps/*'
+  - 'services/*'
+  - 'packages/*'
 
 # Install scripts are denied by default; an exception is a recorded decision
 # (docs/DEPENDENCY_POLICY.md §6 provenance rules). An empty allowlist is the
@@ -15,9 +15,31 @@ onlyBuiltDependencies: []
 
 # Out-of-range Node/pnpm is a hard install failure, not a warning:
 # docs/DEPENDENCY_POLICY.md §1 calls "a build on an unpinned engine" a defect.
-# §1 prescribes `engine-strict=true` in .npmrc, but pnpm 11 does not read that
-# key from .npmrc (`pnpm config get engine-strict` -> undefined); it reads
-# `engineStrict` from here. The policy's INTENT is satisfied in the location the
+# §1 prescribes `engine-strict=true` in .npmrc, but pnpm 11 does not read that key
+# from .npmrc; it reads `engineStrict` from here. (Do not verify with `pnpm config
+# get engine-strict` -- it returns true at this root because pnpm echoes THIS key
+# under a kebab alias. Verify functionally: switch Node and check the exit code.) The policy's INTENT is satisfied in the location the
 # pinned pnpm actually honours, and verified empirically: with engines.node
 # ">=22 <23", `pnpm install` exits 1 on Node 24 and 0 on Node 22.
 engineStrict: true
+
+# Dependency override — REQUIRED by docs/DEPENDENCY_POLICY.md §2 ("build fails on
+# high/critical advisories"), permitted by §1 ("no resolution overrides without a
+# recorded reason"). This is that reason.
+#
+# next@15.5.27 pins postcss to the EXACT version 8.4.31, which carries four
+# advisories (2 high, 2 moderate): arbitrary .map file disclosure and path
+# traversal via attacker-controlled sourceMappingURL, plus XSS via an unescaped
+# </style> in stringify output. Highest patched range across the four is
+# >=8.5.23; this resolves to 8.5.29 — a semver-compatible minor inside postcss 8.x.
+#
+# Scope: postcss is a BUILD-TIME CSS tool, reached only transitively through
+# `next` in apps/{checkout,dashboard,admin}. It is not a direct dependency of any
+# workspace and never touches a money path. Charter §2.4 pins Next.js 15, so
+# escaping the pin by major-upgrading Next is not available — an override is the
+# only route. Verified after applying: `pnpm audit` reports 0 vulnerabilities and
+# all three Next apps still build, test and serve GET /v1/health.
+#
+# REMOVE THIS as soon as a 15.x release bumps its own postcss pin past 8.5.23.
+overrides:
+  next>postcss: 8.5.29
