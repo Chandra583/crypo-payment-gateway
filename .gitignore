@@ -66,5 +66,6 @@ tmp/
 Thumbs.db
 .idea/
 .vscode/
+.obsidian/
 *.swp
 *.swo
