@@ -52,6 +52,12 @@ jobs:
   secret-scan:
     name: 'Gate 1 — secret scan (05-lld §2.4.1)'
     runs-on: ubuntu-latest
+    # gitleaks-action lists a PR's commits through the API, so on pull_request
+    # events it needs the token and read access to PRs. Read-only: it never
+    # comments or writes.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,6 +69,7 @@ jobs:
       - name: gitleaks (diffs + full history)
         uses: gitleaks/gitleaks-action@v2
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml
           # Org-owned repos: gitleaks-action requires GITLEAKS_LICENSE. If that
           # is unavailable, replace this step with a pinned gitleaks binary
