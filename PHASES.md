@@ -2,6 +2,8 @@
 
 Author: P1 (Implementation Planner, Release Engineer hat), 2026-10-07. Status: **APPROVED-WITH-EDITS by P2 (Principal Architect) adversarial review, 2026-10-07 — plan of record (see §14 Review log); execution may begin at Phase 0 upon operator approval.**
 
+**Live execution state (2026-10-08):** Phase 0 `done` — operator approved `docs/BOOTSTRAP_REPORT.md` on 2026-10-08, closing the phase's one human gate. **Phase 1 (Foundations) is active**, entry criterion satisfied, starting at P1.T1. Operator-track items O1/O2 (GD-05/GD-10) are being chased in parallel per the §3 entry criteria; **O7/GD-56 remains open and is surfaced here per 02 §12**.
+
 ## 0. Purpose, precedence, status legend
 
 **Purpose.** The single consolidated, executable build plan for Gateway, empty folder → GA → phase-2 shelf: phases → tasks → subtasks at file/package level against the §72 repository tree (03-graph-os-core §72), so a fresh session can pick any `pending` task and know exactly what to build, from which design section, and how to prove it done.
@@ -24,7 +26,7 @@ Author: P1 (Implementation Planner, Release Engineer hat), 2026-10-07. Status: *
 
 | # | Name | Maps to (03 §10 M-ids · DESIGN III.2 quarter) | Duration est. (2-eng baseline) | Depends on | Exit gate |
 |---|---|---|---|---|---|
-| 0 | Repo bootstrap | pre-M0 (unified bootstrap, 03 §73) | 2–4 days | Design package + teardown source present at intake (02 §19; both vendored under `docs/design/`, source trees pruned 2026-10-07) | `BOOTSTRAP_REPORT.md` + **operator approval (STOP)**; §74 checklist complete |
+| 0 | Repo bootstrap | pre-M0 (unified bootstrap, 03 §73) | 2–4 days | Design package + teardown source present at intake (02 §19; both vendored under `docs/design/`, source trees pruned 2026-10-07) | **SATISFIED 2026-10-08** — `BOOTSTRAP_REPORT.md` issued + **operator approval** received; §74 checklist complete |
 | 1 | Foundations | M0 + M4 + M9 (ledger pulled into Foundations, DESIGN III.1-1) · Q1 | 4–6 wks | Phase 0 approved | Six CI gates blocking; migrations 001–004 applied; posting-library property tests + HMAC golden vectors green in CI |
 | 2 | Chain spine on testnets | M6 + M7 (consumes M4) · Q1 → early Q2 | 6–10 wks (overlaps P1 tail from ~wk 4) | P1.T1–T8; **O1/GD-05**, **O2/GD-10** | **Q1 exit (DESIGN III.2):** `created → confirmed` E2E on 2 EVM testnets with events+outbox rows; then detection live on all 7 testnets |
 | 3 | Money movement | M5 + M12 + M11 (recast per 03 §10 corrections) · Q2 | 6–8 wks (E2 API lane starts during P2) | P2.T6 confirmator; P1.T6 ledger | `created → settled` on all 7 testnets incl. `energy_provisioning` + exercised burn-fallback; `sweep_dwell_seconds` instrumented |
@@ -76,6 +78,8 @@ Author: P1 (Implementation Planner, Release Engineer hat), 2026-10-07. Status: *
 **Evidence expected.** `INITIAL_AUDIT.md`, `CLAUDE_CODE_STACK.md`, grep transcript, `/security-review` output, `BOOTSTRAP_REPORT.md` (03 §55 classes: scan outputs + grounded-audit citations).
 
 **Exit gate.** Operator approval of the bootstrap report (the one human gate of this phase). First implementation node after approval = DESIGN III.1 Foundations — nothing ahead of the spine.
+
+> **GATE CLOSED — Phase 0 status `done`, 2026-10-08.** The operator approved `docs/BOOTSTRAP_REPORT.md`; the report was accepted as issued, with no section re-opened. Phase 1's sole entry criterion ("Phase 0 approved") is therefore satisfied and execution proceeds at **P1.T1**, which is also the report's §22 recommended first graph. Evidence: `docs/BOOTSTRAP_REPORT.md` header approval record; `docs/IMPLEMENTATION_PLAN.md` §3 status log; `docs/DECISION_LOG.md` Live updates; `docs/HUMAN_GATES.md` §2. Nothing in `docs/design/**` was touched by the approval — the package stays frozen.
 
 ---
 

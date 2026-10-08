@@ -1,6 +1,7 @@
 # BOOTSTRAP_REPORT.md — Phase 0 (unified step 18)
 
-**Issued:** 2026-10-07 · **Format:** 03 §75 (23 sections) / 02 §43 · **Status: `AWAITING_HUMAN`** — operator approval of this report is Phase 0's one human gate (PHASES.md §2 exit gate). **No product code was written.**
+**Issued:** 2026-10-07 · **Format:** 03 §75 (23 sections) / 02 §43 · **Status: `APPROVED` by the operator 2026-10-08** — this closed Phase 0's one human gate (PHASES.md §2 exit gate) and satisfied Phase 1's entry criterion; execution moved to Phase 1 Foundations at P1.T1. **No product code was written in Phase 0.**
+> **Approval record (2026-10-08).** The operator approved this report verbatim ("bootstrap approved"); no report section was re-opened or amended by the approval. The `AWAITING_HUMAN` verdicts recorded in §19 and §23 are the **historical state at issue time** and are deliberately left as written — they are the execution record of Phase 0, not a live status. Live status is this header. Blockers unchanged by the approval and still carried forward: **GD-56/O7** (blocks mainnet alpha, human gate G3 — surfaced in every phase report until closed, 02 §12), **GD-01/O6** (blocks GA), **GD-05/O1 + GD-10/O2** (block Q1 exit). Record: `docs/IMPLEMENTATION_PLAN.md` §3; `docs/DECISION_LOG.md` Live updates; `docs/HUMAN_GATES.md` §2.
 **Sources:** PHASES.md §2; `docs/INITIAL_AUDIT.md`; `docs/CLAUDE_CODE_STACK.md`; W1/W2/W3 execution records (git log `8155764..HEAD`); the vendored design package `docs/design/`.
 
 ## 1. Executive summary
