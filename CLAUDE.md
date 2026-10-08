@@ -29,7 +29,7 @@ Node 22 LTS + pnpm via Corepack (`.nvmrc`, `package.json` `engines`/`packageMana
 - Per-workspace: `pnpm --filter @gateway/<name> run <script>`
 - Health check: every service serves `GET /v1/health` (the signer's frozen route, 02-lld §9.1)
 
-**CI status:** the two 02-bootstrap §35 baseline lanes (`lint-typecheck`, `tests`) are wired and real. Of the six security gates, **four fail closed** (secret scan, dependency audit, SAST, bundle scan); gates **5 (headers/CSP) and 6 (IaC scan) have no job at all** and are not in `ci-gates-complete`'s `needs` — they are unimplemented, not merely failing. `ci-gates-complete` is therefore **red until P1.T4** (and P1.T3, which lands the Terraform tree gate 6 scans). That red is by design; never soften a gate to go green (RULES.md §4.4, §8.1).
+**CI status:** the two 02-bootstrap §35 baseline lanes (`lint-typecheck`, `tests`) are wired and real. Of the six security gates, **five are implemented and fail closed on real findings** (secret scan, dependency audit, SAST, bundle scan, headers/CSP). **Gate 6 (IaC scan) is a fail-closed placeholder** until P1.T3 lands `infrastructure/terraform/`, and the Spectral / OpenAPI breaking-change / changelog job is likewise a fail-closed placeholder until P1.T7 lands `openapi.yaml`. Both are in `ci-gates-complete`'s `needs`, so **`ci-gates-complete` is red until P1.T3 and P1.T7**. That red is by design; never soften a gate to go green (RULES.md §4.4, §8.1).
 
 ## Agent-guidance files — this file is the only one
 

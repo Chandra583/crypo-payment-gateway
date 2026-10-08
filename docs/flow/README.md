@@ -80,7 +80,7 @@ That edge has **`sweeper` writing `settled`**, which `RULES.md` §2.5 forbids: `
 
 Consequence: anyone sourcing a settlement diagram from the most obvious place draws a rule-violating edge. Row 3 above is annotated accordingly. This is the same class as the known **F18** miscite — a defect in a frozen file — so it is recorded and left for the operator, not edited. (The operator previously reverted a fix to F18, so the standing posture is: record, do not touch.)
 
-**GD-60 — `sweeping → failed`: the package contradicts itself.** Registered in `docs/DECISION_LOG.md`.
+**GD-60 — `sweeping → failed`: the package contradicts itself.** Registered in `docs/DECISION_LOG.md`. **RULED 2026-10-08 (operator): the edge is absent** — along with GD-60's other three points (`overpaid` from `confirming`; TRON re-entry via `energy_provisioning`; codes 8–9 stay reserved). See the DECISION_LOG Live update and `payment-lifecycle.md` notes 9, 15–17.
 
 `02-lld` §6.2 note 3 (B, chain LLD) says a stalled sweep parks in `sw_failed_operator` as an ops queue and *"the payment stays `sweeping`"* — i.e. **no** `sweeping → failed` edge. But `03-lld` D3 (C, integration LLD) and atlas #23 both draw `g6 -.-> gf`. Charter §5.4 interface ownership does not obviously settle a *payment-state* edge, so this needs an owner ruling (C + D) rather than more reading. Also carried: the **intent of reserved codes 8–9**, which is unstated package-wide.
 
