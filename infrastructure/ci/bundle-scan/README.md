@@ -24,8 +24,8 @@ Measured at P1.T1: `static/` had **0** `process.env` reads across 15 js files; `
 
 ```bash
 pnpm run build                                    # gate 4 is POST-build
-node infrastructure/ci/bundle-scan/scan.mjs apps/checkout apps/dashboard apps/admin
-node infrastructure/ci/bundle-scan/scan.mjs apps/checkout --json
+node infrastructure/ci/bundle-scan/scan.mjs frontend/checkout frontend/dashboard frontend/admin
+node infrastructure/ci/bundle-scan/scan.mjs frontend/checkout --json
 node --test infrastructure/ci/bundle-scan/scan.test.mjs   # the gate's own tests
 ```
 

@@ -2,7 +2,7 @@
 
 Production-grade crypto payment gateway — disclosed short-dwell custody, per-payer deposit addresses, direct one-hop sweep to the merchant's own wallet. 6 EVM chains + TRON.
 
-**Status: Phase 1 (Foundations) — monorepo scaffolded, no domain logic yet.** Phase 0 was approved 2026-10-08; P1.T1 landed the 20-workspace monorepo as health-endpoint-only skeletons. See [PHASES.md](PHASES.md) for the plan of record and `docs/design/` for the binding design package (charter → FIX-PLAN → DESIGN.md → LLDs). The six CI security gates still fail closed by design until P1.T4 implements them.
+**Status: Phase 1 (Foundations) — monorepo scaffolded, no domain logic yet.** Phase 0 was approved 2026-10-08; P1.T1 landed the 20-workspace monorepo as health-endpoint-only skeletons, and P1.T2 filled `packages/shared` with the canonical vocabulary. See [PHASES.md](PHASES.md) for the plan of record and `docs/design/` for the binding design package (charter → FIX-PLAN → DESIGN.md → LLDs).
 
 ## Where to start reading
 
@@ -11,32 +11,44 @@ Production-grade crypto payment gateway — disclosed short-dwell custody, per-p
 3. `docs/PRD.md` → `docs/ARCHITECTURE.md` — product and architecture orientation.
 4. `docs/design/00-design-charter.md` — the pinned decisions everything else obeys.
 
-## Repository map (today; target tree: docs/design/bootstrap/03-graph-os-core.md §72)
+## Repository layout
 
-| Path | What it is |
-|---|---|
-| `apps/` | `api` (NestJS) + `checkout`, `dashboard`, `admin` (Next.js 15) — health endpoints only so far |
-| `services/` | The 9 workers: `watcher-evm`, `watcher-tron`, `confirmator`, `sweeper`, `payout`, `webhook-dispatcher`, `billing`, `pricing`, `signer` — health endpoints only so far |
-| `packages/` | Shared libs, still shells: `chain-adapter`, `ledger`, `shared`, `api-contract`, `auth`, `observability`, `config` |
-| `CLAUDE.md`, `RULES.md` | Governance: operating doc + engineering policy |
-| `.claude/rules/`, `.claude/settings.json` | Scoped rule condensations (pointers into RULES.md) + project-local permissions |
-| `.github/workflows/ci.yml` | Six-gate CI; baseline lanes live, 4 security gates failing closed, gates 5-6 not yet implemented (05-lld §2.4) |
-| `.github/CODEOWNERS` | Intended human reviewers for signer / ledger / migration / gate paths (RULES.md §11.5). **Not yet enforcing** — the handle is a placeholder and there is no remote; GitHub evaluates CODEOWNERS only on pull requests |
-| `.env.example` | Placeholder-only env template, grouped per service |
-| `PHASES.md` | Consolidated build plan / living tracker |
-| `docs/` | Repo docs tree — summarize-and-point (02-bootstrap §19) |
-| `docs/flow/` | Flow-diagram index: points at the 40-diagram atlas for flows that already exist, and holds the two authored in Mermaid (payment lifecycle, truth model). Carries the sync triggers |
-| `docs/design/` | Vendored, authoritative design package + `teardown/` (verified teardown final + its verification report) |
-| `docs/adr/` | Architecture decision records (decided + GD-bound stubs) |
-| `docs/DECISION_LOG.md` | Live GD register — check here before assuming anything |
+Definitive tree: [docs/adr/0015-repo-layout-frontend-backend.md](docs/adr/0015-repo-layout-frontend-backend.md). It supersedes the directory layout of `docs/design/bootstrap/03-graph-os-core.md` §72, and its mapping table translates the old directory paths you will meet in the frozen design docs.
 
-The original `gateway-design/` and `cryptrum/` source trees were removed in the post-approval curation of 2026-10-07 (R-1; operator-approved) — `docs/design/` is the copy of record, and everything removed is recoverable from git history (see `docs/INITIAL_AUDIT.md` §8).
+```text
+frontend/         Browser-facing Next.js apps: checkout, dashboard, admin
+backend/          Server-side NestJS deployables: api + the 9 workers (watchers, confirmator, sweeper, payout, signer, …)
+packages/         Shared libraries, never deployed alone: chain-adapter, ledger, shared, api-contract, auth, observability, config
+infrastructure/   How code is checked, built and deployed: ci/ today; terraform/ and docker/ arrive with P1.T3
+docs/             Repo docs (summarize-and-point), the frozen design package in docs/design/, ADRs, flow diagrams
+.github/          CI workflow (the six security gates + baseline lanes) and CODEOWNERS
+.claude/          Scoped agent rules (pointers into RULES.md) and project-local permissions
+```
 
-## Commands
+Each zone has its own README, and so does every workspace in it.
+
+Root files: `CLAUDE.md` + `RULES.md` (governance), `PHASES.md` (build plan / tracker), `.env.example` (placeholders only, grouped per service), `pnpm-workspace.yaml` / `turbo.json` / `package.json` (monorepo), `.semgrep.yml` / `.gitleaks.toml` / `renovate.json` (gate configs).
+
+Folders that arrive with later tasks (documented, not created yet): `backend/migrations/` (P1.T5), `tests/` (cross-cutting E2E, drills, load), `integrations/woocommerce/` (P6.T6).
+
+## Where does new code go?
+
+| If the code… | Put it in | Example |
+|---|---|---|
+| runs in, or serves, a browser UI | `frontend/<canonical-name>/` | checkout page states, dashboard screens |
+| runs as a server process or owns server data | `backend/<canonical-name>/` | a confirmator policy, a webhook delivery worker, migrations |
+| is imported by more than one workspace | `packages/<name>/` | the state enums in `packages/shared` |
+| provisions, builds, checks or deploys | `infrastructure/` | a CI checker, Terraform modules, Dockerfiles |
+
+Folder names are the canonical service names from charter §2.5, verbatim. `frontend/*` and `backend/*` never depend on each other; code both need goes in `packages/`. CI enforces the layout (`infrastructure/ci/layout-check`).
+
+## Quick start
 
 Node 22 LTS + pnpm via Corepack (pinned in `.nvmrc` / `package.json`; an out-of-range Node fails the install).
 
 ```bash
+nvm use                          # Node 22 from .nvmrc
+corepack enable pnpm             # pnpm version from package.json
 pnpm install --frozen-lockfile   # lockfile drift fails the build
 pnpm run build                   # turbo, all 20 workspaces
 pnpm run test                    # vitest, all workspaces
@@ -45,8 +57,8 @@ pnpm run typecheck               # tsc --noEmit
 pnpm run format:check            # prettier
 ```
 
-Every service serves `GET /v1/health`. Work on one workspace with `pnpm --filter @gateway/<name> run <script>`.
+Work on one workspace with `pnpm --filter @gateway/<name> run <script>`, for example `pnpm --filter @gateway/checkout run dev`. Every service serves `GET /v1/health`.
 
-**CI is red on purpose.** The two baseline lanes (lint/typecheck, tests) are live. Of the six security gates, **four fail closed** (secret scan, dependency audit, SAST, bundle scan) and **two are not implemented at all** — gates 5 (headers/CSP) and 6 (IaC scan) have no job yet and are absent from `ci-gates-complete`'s `needs`. So the aggregator stays red until P1.T4 (and P1.T3 for the Terraform tree gate 6 needs). Never soften a gate to go green.
+**CI is red on purpose.** The two baseline lanes (lint/typecheck, tests) are live, and five of the six security gates are implemented and fail closed on real findings (secret scan, dependency audit, SAST, bundle scan, headers/CSP). Gate 6 (IaC scan) is a fail-closed placeholder until P1.T3 lands `infrastructure/terraform/`, and the Spectral / OpenAPI / changelog job is one until P1.T7 lands `openapi.yaml`. So `ci-gates-complete` stays red until then. Never soften a gate to go green.
 
-Phase 0 ended with `docs/BOOTSTRAP_REPORT.md` and its hard STOP; the operator approved it on **2026-10-08**, and implementation started at the DESIGN III.1 Foundations spine — nothing ahead of it.
+The original `gateway-design/` and `cryptrum/` source trees were removed in the post-approval curation of 2026-10-07 (R-1; operator-approved) — `docs/design/` is the copy of record, and everything removed is recoverable from git history (see `docs/INITIAL_AUDIT.md` §8).

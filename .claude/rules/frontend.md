@@ -2,7 +2,7 @@
 
 Authoritative: /RULES.md §§2.16, 4.14–4.16, 5.10 (frontend-scoped rows). Pointers only (02-bootstrap §22); RULES.md wins.
 
-Load when touching: `apps/checkout`, `apps/dashboard`, `apps/admin` UI code.
+Load when touching: `frontend/checkout`, `frontend/dashboard`, `frontend/admin` UI code.
 
 - Never imply payment success before backend verification; rendered states map 1:1 to canonical states — RULES.md §2.16; progression per DESIGN II.2.6 ("payment seen" → `confirming (n/N)` → "Confirmed — finishing up" spans `confirmed/energy_provisioning/sweeping`).
 - Zero secrets in client bundles; only `NEXT_PUBLIC_`-allowlisted env vars; the bundle scan enforces it — §4.14.

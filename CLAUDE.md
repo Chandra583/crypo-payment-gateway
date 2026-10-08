@@ -16,9 +16,16 @@ Gateway is the operator's own crypto payment gateway: server-to-server REST `/v1
 
 ## Repository structure
 
-The definitive target tree is `docs/design/bootstrap/03-graph-os-core.md` §72. **Landed (P1.T1, 2026-10-08):** `apps/{api,checkout,dashboard,admin}`, `services/{watcher-evm,watcher-tron,confirmator,sweeper,payout,webhook-dispatcher,billing,pricing,signer}`, `packages/{chain-adapter,ledger,shared,api-contract,auth,observability,config}` — 20 workspaces, the 13 canonical services of charter §2.5 plus the 7 shared packages. **These are health-endpoint-only skeletons: they carry no domain logic yet.** `migrations/` arrives with P1.T5, `infrastructure/` with P1.T3, `tests/` with its owning test tasks, `integrations/woocommerce` with P6.T6. `contracts/` is omitted by design (no MVP contracts — GD-12).
+The definitive tree is **`docs/adr/0015-repo-layout-frontend-backend.md`**, which supersedes the *directory layout only* of `docs/design/bootstrap/03-graph-os-core.md` §72 (names, boundaries and packages unchanged; its mapping table translates every design-doc path). Layout, landed P1.T1 and moved 2026-10-08:
 
-`services/signer` is the thinnest skeleton on purpose: it is the sole key custodian (charter §2.6), so it has no crypto dependency, no KMS client and no key handling. `.github/CODEOWNERS` designates every path under it for named human review — but that is **documentary until a remote and a real handle exist**, since GitHub evaluates CODEOWNERS only on pull requests. Until then, changes there need the operator's own eyes.
+- `frontend/{checkout,dashboard,admin}` — browser-facing Next.js apps
+- `backend/{api,watcher-evm,watcher-tron,confirmator,sweeper,payout,signer,webhook-dispatcher,billing,pricing}` — server-side NestJS deployables
+- `packages/{chain-adapter,ledger,shared,api-contract,auth,observability,config}` — shared libraries, never deployed alone
+- `infrastructure/ci/` — CI checkers; `terraform/` and `docker/` arrive with P1.T3
+
+That is 20 workspaces: the 13 canonical services of charter §2.5 plus the 7 shared packages. **These are health-endpoint-only skeletons: they carry no domain logic yet.** Placement rule for new code: browser UI → `frontend/`; server process or server-owned data → `backend/`; imported by more than one workspace → `packages/`; provisions/builds/checks/deploys → `infrastructure/`. `backend/migrations/` arrives with P1.T5, `tests/` with its owning test tasks, `integrations/woocommerce` with P6.T6. `contracts/` is omitted by design (no MVP contracts — GD-12).
+
+`backend/signer` is the thinnest skeleton on purpose: it is the sole key custodian (charter §2.6), so it has no crypto dependency, no KMS client and no key handling. `.github/CODEOWNERS` designates every path under it for named human review — but that is **documentary until a remote and a real handle exist**, since GitHub evaluates CODEOWNERS only on pull requests. Until then, changes there need the operator's own eyes.
 
 ## Commands
 

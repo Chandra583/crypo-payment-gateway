@@ -1,4 +1,5 @@
-# Workspace globs per the docs/design/bootstrap/03-graph-os-core.md §72 tree.
+# Workspace globs per docs/adr/0015-repo-layout-frontend-backend.md, which supersedes
+# the directory layout of docs/design/bootstrap/03-graph-os-core.md §72.
 # integrations/woocommerce is deliberately absent: it is PHP and explicitly
 # "outside the TS workspace" (§72), with its own CI lane.
 packages:

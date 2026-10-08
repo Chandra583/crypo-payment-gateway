@@ -2,7 +2,7 @@
 
 Authoritative: /RULES.md §5 (API) + §7 (webhook). Pointers only (02-bootstrap §22); RULES.md wins.
 
-Load when touching: `apps/api`, `packages/api-contract`, `packages/auth`, webhook payloads, SDK/plugin surfaces.
+Load when touching: `backend/api`, `packages/api-contract`, `packages/auth`, webhook payloads, SDK/plugin surfaces.
 
 - `packages/api-contract/openapi.yaml` is the source of truth; `/v1` additive-only, breaking-change CI + changelog — RULES.md §5.1.
 - HMAC key-pair auth over the frozen 4-line canonical string, ±300 s window; worked examples are CI fixtures — §5.2.

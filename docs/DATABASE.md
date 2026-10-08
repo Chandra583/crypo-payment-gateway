@@ -57,6 +57,6 @@ node-pg-migrate, raw SQL (partitions, constraint triggers, REVOKEs are beyond OR
 
 ## Repo-operational notes
 
-- `migrations/` lands in Phase 1 (P1.T5); registry names are transcribed from 04-lld §2 — do not re-derive columns from this summary.
+- `backend/migrations/` lands in Phase 1 (P1.T5; location per ADR-0015); registry names are transcribed from 04-lld §2 — do not re-derive columns from this summary.
 - The one vocabulary source for enums/prefixes in code is `packages/shared` (P1.T2), generated from charter §2.7 + DESIGN IV.3 — DB CHECKs and TS enums must agree byte-for-byte.
 - Open data items: GD-02 (retention minima), GD-31/32/33/34/35/36 (billing/data knobs), GD-53 (cross-region DR). Live register: `docs/DECISION_LOG.md`.
