@@ -1,0 +1,9 @@
+{
+  "name": "gateway",
+  "private": true,
+  "packageManager": "pnpm@11.13.0",
+  "engines": {
+    "node": ">=22 <23",
+    "pnpm": ">=11 <12"
+  }
+}

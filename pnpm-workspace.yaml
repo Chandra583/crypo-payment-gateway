@@ -1,5 +1,23 @@
-# Placeholder — populated in Phase 1 (P1 Foundations) per docs/design/bootstrap/03-graph-os-core.md §72 tree.
+# Workspace globs per the docs/design/bootstrap/03-graph-os-core.md §72 tree.
+# integrations/woocommerce is deliberately absent: it is PHP and explicitly
+# "outside the TS workspace" (§72), with its own CI lane.
 packages:
   - "apps/*"
   - "services/*"
   - "packages/*"
+
+# Install scripts are denied by default; an exception is a recorded decision
+# (docs/DEPENDENCY_POLICY.md §6 provenance rules). An empty allowlist is the
+# explicit form of that default — any future entry names the package AND the
+# reason it needs to run code at install time. pnpm reads this setting here
+# rather than from .npmrc as of pnpm 10+.
+onlyBuiltDependencies: []
+
+# Out-of-range Node/pnpm is a hard install failure, not a warning:
+# docs/DEPENDENCY_POLICY.md §1 calls "a build on an unpinned engine" a defect.
+# §1 prescribes `engine-strict=true` in .npmrc, but pnpm 11 does not read that
+# key from .npmrc (`pnpm config get engine-strict` -> undefined); it reads
+# `engineStrict` from here. The policy's INTENT is satisfied in the location the
+# pinned pnpm actually honours, and verified empirically: with engines.node
+# ">=22 <23", `pnpm install` exits 1 on Node 24 and 0 on Node 22.
+engineStrict: true
