@@ -141,6 +141,13 @@ jobs:
         with:
           node-version-file: .nvmrc # charter §2.4 Node 22 LTS; engineStrict enforces it
           cache: pnpm
+      # ADR-0015 layout: frontend/ · backend/ · packages/ · infrastructure/.
+      # Node built-ins only, so it needs no install. Its tests run first: they
+      # are the §8.11 proof that each rule blocks a deliberately bad input.
+      - name: Layout check tests (§8.11 blocking proof)
+        run: node --test infrastructure/ci/layout-check/check.test.mjs
+      - name: Layout check (ADR-0015)
+        run: node infrastructure/ci/layout-check/check.mjs
       - name: Install (lockfile-only — drift fails the build)
         run: pnpm install --frozen-lockfile
       - name: Format check
