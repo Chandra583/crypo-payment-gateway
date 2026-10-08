@@ -60,18 +60,23 @@ describe('rule (a) — env vars outside the reviewed allowlist', () => {
   });
 });
 
+// Credential-shaped fixtures are assembled at runtime, never written as
+// literals: gate 1 (gitleaks) scans this file too, and the allowlist in
+// .gitleaks.toml is exact-value only (RULES.md §4.4 — no gate loosening).
+const frag = (...parts) => parts.join('');
+
 describe('rule (b) — known credential formats', () => {
   const cases = [
-    ['aws-access-key-id', 'const k="AKIAIOSFODNN7EXAMPLE";'],
-    ['gateway-api-secret', 'const s="sk_live_EXAMPLEEXAMPLEEXAMPLEEXAMPLEfixture00";'],
-    ['gateway-webhook-secret', 'const w="whsec_EXAMPLEEXAMPLEEXAMPLEfixture00";'],
-    ['pem-private-key-block', 'const p="-----BEGIN RSA PRIVATE KEY-----";'],
-    ['openssh-private-key', 'const p="-----BEGIN OPENSSH PRIVATE KEY-----";'],
-    ['google-api-key', 'const g="AIzaSyA1234567890abcdefghijklmnopqrstuv";'],
-    ['github-token', 'const t="ghp_0123456789abcdefghijklmnopqrstuvwxyz";'],
+    ['aws-access-key-id', frag('const k="AKIA', 'IOSFODNN7EXAMPLE";')],
+    ['gateway-api-secret', frag('const s="sk_', 'live_EXAMPLEEXAMPLEEXAMPLEEXAMPLEfixture00";')],
+    ['gateway-webhook-secret', frag('const w="whsec', '_EXAMPLEEXAMPLEEXAMPLEfixture00";')],
+    ['pem-private-key-block', frag('const p="-----BEGIN ', 'RSA PRIVATE KEY-----";')],
+    ['openssh-private-key', frag('const p="-----BEGIN ', 'OPENSSH PRIVATE KEY-----";')],
+    ['google-api-key', frag('const g="AIza', 'SyA1234567890abcdefghijklmnopqrstuv";')],
+    ['github-token', frag('const t="ghp', '_0123456789abcdefghijklmnopqrstuvwxyz";')],
     [
       'private-key-hex-32b',
-      'const h="0x4c0883a69102937d6231471b5dbb6204fe512961708279f2e3a0b5f0c5a1b2c3";',
+      frag('const h="0x', '4c0883a69102937d6231471b5dbb6204', 'fe512961708279f2e3a0b5f0c5a1b2c3";'),
     ],
   ];
 
@@ -96,7 +101,7 @@ describe('rule (b) — known credential formats', () => {
   test('NEVER echoes a full candidate secret into the log', () => {
     // Synthetic on purpose: the gate's own tests must not add a real-looking
     // credential to the repo, which would widen gate 1's allowlist surface.
-    const secret = 'sk_live_EXAMPLEEXAMPLEEXAMPLEEXAMPLEfixture00';
+    const secret = frag('sk_', 'live_EXAMPLEEXAMPLEEXAMPLEEXAMPLEfixture00');
     const f = scanContent(`const s="${secret}";`, opts());
     for (const finding of f) {
       assert.ok(!finding.detail.includes(secret), 'a CI log must not carry the full secret');
