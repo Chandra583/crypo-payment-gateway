@@ -33,9 +33,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 /** The apps that serve payer- or merchant-facing HTML (RULES.md §4.15). */
 export const APPS = [
-  { name: 'checkout', dir: 'apps/checkout', port: 3101 },
-  { name: 'dashboard', dir: 'apps/dashboard', port: 3102 },
-  { name: 'admin', dir: 'apps/admin', port: 3103 },
+  { name: 'checkout', dir: 'frontend/checkout', port: 3101 },
+  { name: 'dashboard', dir: 'frontend/dashboard', port: 3102 },
+  { name: 'admin', dir: 'frontend/admin', port: 3103 },
 ];
 
 /** Several paths, because §2.4.5 says "on every response" — not just "/". */

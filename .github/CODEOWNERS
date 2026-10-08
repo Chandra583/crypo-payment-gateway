@@ -23,12 +23,15 @@
 # --- Money zone: the sole key custodian. Nothing here merges on agent review. ---
 # `signer` is the only service that touches key material (charter §2.6), sits in a
 # no-egress subnet, and is never agent-reachable (RULES.md §10.2 / A.3 R2).
-/services/signer/                   @Chandra583
+/backend/signer/                    @Chandra583
 
 # --- Ledger: R1-R9 are the only ways money appears; entries are append-only ---
 /packages/ledger/                   @Chandra583
 
 # --- Migrations: forward-only, expand/contract, human-reviewed without exception ---
+# They land under backend/ (P1.T5). The root rule is kept as well, so the move
+# narrows nothing: whichever path appears, it is owned.
+/backend/migrations/                @Chandra583
 /migrations/                        @Chandra583
 
 # --- Gate and policy surfaces agents may never weaken (RULES.md §4.4, A.3 R4) ---

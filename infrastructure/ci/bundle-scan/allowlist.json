@@ -7,7 +7,7 @@
     "entropyAllow: exact literals exempted from the (c) entropy rule. Each entry",
     "needs a reason in the PR that adds it.",
     "",
-    "EMPTY IS THE CORRECT STATE AT P1.T4. Measured baseline: apps/{checkout,",
+    "EMPTY IS THE CORRECT STATE AT P1.T4. Measured baseline: frontend/{checkout,",
     "dashboard,admin}/.next/static contain ZERO process.env reads and zero secret",
     "formats. Any future hit is a regression, not a threshold to tune.",
     "",

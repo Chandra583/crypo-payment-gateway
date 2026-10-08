@@ -54,8 +54,8 @@
       "reviewersFromCodeOwners": true
     },
     {
-      "description": "services/signer imports only vetted packages (03-graph §72): any change in its graph needs a named human reviewer, same class as migrations and financial logic.",
-      "matchFileNames": ["services/signer/package.json"],
+      "description": "backend/signer imports only vetted packages (03-graph §72): any change in its graph needs a named human reviewer, same class as migrations and financial logic.",
+      "matchFileNames": ["backend/signer/package.json"],
       "labels": ["signer", "codeowners-review-required"],
       "automerge": false,
       "reviewersFromCodeOwners": true

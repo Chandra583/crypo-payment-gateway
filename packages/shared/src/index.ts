@@ -12,7 +12,7 @@
  * Open follow-ups (not in P1.T2.S1):
  * - The 13 per-service health controllers still declare their own
  *   `SERVICE_NAME`/`HealthPayload`. Rewiring them onto `services.ts` touches
- *   `services/signer`, which needs the operator's own review, so it ships as a
+ *   `backend/signer`, which needs the operator's own review, so it ships as a
  *   separate change.
  * - `status_label` strings are the GD-61 draft until C ratifies them.
  * - `ChainAdapter.caps.topicArrayMax` vs `topicChunkMax` is a chain-adapter

@@ -95,9 +95,9 @@ rules:
       infrastructure/ci/bundle-scan/allowlist.json.
     paths:
       include:
-        - apps/checkout/src/**
-        - apps/dashboard/src/**
-        - apps/admin/src/**
+        - frontend/checkout/src/**
+        - frontend/dashboard/src/**
+        - frontend/admin/src/**
     patterns:
       - pattern-either:
           - pattern: process.env.$NAME
@@ -183,11 +183,11 @@ rules:
     paths:
       include:
         - packages/ledger/**
-        - services/billing/**
-        - services/sweeper/**
-        - services/confirmator/**
-        - services/payout/**
-        - services/pricing/**
+        - backend/billing/**
+        - backend/sweeper/**
+        - backend/confirmator/**
+        - backend/payout/**
+        - backend/pricing/**
     patterns:
       - pattern-either:
           - pattern: parseFloat(...)

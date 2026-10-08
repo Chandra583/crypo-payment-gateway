@@ -54,7 +54,7 @@ export default tseslint.config(
   },
   {
     // Next.js route handlers and components are browser/edge-shaped.
-    files: ['apps/checkout/**/*.tsx', 'apps/dashboard/**/*.tsx', 'apps/admin/**/*.tsx'],
+    files: ['frontend/checkout/**/*.tsx', 'frontend/dashboard/**/*.tsx', 'frontend/admin/**/*.tsx'],
     languageOptions: {
       parserOptions: { ecmaFeatures: { jsx: true } },
     },

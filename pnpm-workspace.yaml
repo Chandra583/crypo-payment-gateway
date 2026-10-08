@@ -2,8 +2,8 @@
 # integrations/woocommerce is deliberately absent: it is PHP and explicitly
 # "outside the TS workspace" (§72), with its own CI lane.
 packages:
-  - 'apps/*'
-  - 'services/*'
+  - 'frontend/*'
+  - 'backend/*'
   - 'packages/*'
 
 # Install scripts are denied by default; an exception is a recorded decision
@@ -34,7 +34,7 @@ engineStrict: true
 # >=8.5.23; this resolves to 8.5.29 — a semver-compatible minor inside postcss 8.x.
 #
 # Scope: postcss is a BUILD-TIME CSS tool, reached only transitively through
-# `next` in apps/{checkout,dashboard,admin}. It is not a direct dependency of any
+# `next` in frontend/{checkout,dashboard,admin}. It is not a direct dependency of any
 # workspace and never touches a money path. Charter §2.4 pins Next.js 15, so
 # escaping the pin by major-upgrading Next is not available — an override is the
 # only route. Verified after applying: `pnpm audit` reports 0 vulnerabilities and

@@ -205,7 +205,7 @@ jobs:
       - name: Build client artifacts
         run: pnpm run build
       - name: Scan checkout/dashboard/admin client bundles
-        run: node infrastructure/ci/bundle-scan/scan.mjs apps/checkout apps/dashboard apps/admin
+        run: node infrastructure/ci/bundle-scan/scan.mjs frontend/checkout frontend/dashboard frontend/admin
       # Scope note (measured at P1.T1): .next/static had ZERO process.env reads;
       # .next/server had 14, all Next framework internals that never reach a
       # browser. §2.4.4 says "client artifact" — scanning server/ would fail
