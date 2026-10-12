@@ -146,3 +146,29 @@ Content review: file read in full by C2 — a 19-line governance stub for GD-56 
 Tree matches the §72 Phase-0 subset (root governance files, `.claude/rules/`, `.github/workflows/ci.yml`, the 30-row docs tree with vendored `docs/design/` + `teardown/`, 14 ADRs, 7 workflow specs; build directories correctly absent until P1.T1). Working tree clean after the review commit; no remote configured, by design — Phase 0 ends AWAITING_HUMAN and the operator owns the push.
 
 **READY TO PUSH: YES — 86 tracked files, ~1.5 MiB content (~0.9 MiB estimated full-history push pack); operator pushes (no remote configured).**
+
+## 10. Phase-1 curation (2026-10-12)
+
+Executed on the operator's curation brief ("Curate this repository. Find files that are genuinely unnecessary … Nothing is deleted on a guess. Each removal needs evidence that nothing references or requires it, plus my approval"), approved as **"approve Q1, skip C2"** (2026-10-12). Branch `chore/repo-curation`, cut from `main` at `884e722` (the ADR-0015 layout tip). Inventory run 2026-10-08 and re-confirmed unchanged at the same tip on 2026-10-12. `docs/design/` and `docs/adr/` untouched.
+
+**Result: zero removals.** All 277 tracked files were inventoried against the brief's seven categories; every one is protected, loaded by a tool by convention, or proven in use. Nothing to recover — the pre-curation tip `884e722` is also the post-curation tree apart from this section and its status-log row.
+
+**Removed:** none. **Merged:** none. **Moved:** none.
+
+**Preserved — with the evidence that kept each class:**
+
+- *Generated artifacts (cat. 1):* none tracked. A pattern scan over `git ls-files` for build output, logs, `*.tsbuildinfo`, `dist/`, `.next/`, `coverage/`, OS/editor junk returned 0 hits; 0 binary files tracked. All local build output (`dist/`, `.next/`, `.turbo/`, `node_modules/`, `tsconfig.tsbuildinfo`, `.DS_Store`, `.obsidian/`) is already ignored and was reported only.
+- *Byte-identical files (cat. 2):* 8 groups (e.g. `tsconfig.build.json` ×17, `app.module.ts` ×10, `next.config.mjs` ×3, `route.ts` ×3, `next-env.d.ts` ×3). Each tool loads its own copy from the workspace folder (tsc, Nest, Next), so the duplication is per-workspace by convention. Kept.
+- *Placeholders (cat. 3):* no `.gitkeep`, no stub READMEs superseded by the ADR-0015 READMEs. The six one-test `packages/*/src/index.spec.ts` files are required: with no test file, `vitest run` prints "No test files found, exiting with code 1", and no workspace sets `passWithNoTests`, so removing them would fail `pnpm run test`.
+- *Orphans (cat. 4):* 178 tracked files (170 outside `docs/design/` and `docs/adr/`) have no inbound reference by full path from another tracked file, but each is reached by convention (Vitest spec glob, tsconfig discovery, Next App Router files, Nest relative imports, ADRs cited by number, workflow specs by name) or is protected. The relative-link check over living markdown found 122 links, 0 broken.
+- *Dead config (cat. 5):* `.npmrc` is live, proven in a scratch project with pnpm 11.13.0 on Node 22: `pnpm config get registry` follows its `registry=` line, and with `engine-strict=true` an unsatisfiable `engines` makes `npm install` exit 1 (EBADENGINE). `turbo.json` and CODEOWNERS also reference it. `.claude/settings.json` is live: Claude Code enforced its `Read(./.env.*)` deny rule, refusing the curator's reads of `.env.example` during this work.
+- *Framework boilerplate (cat. 6):* none — no Next.js sample assets or components, no NestJS sample controller/service; workspaces hold only the health endpoint. `next-env.d.ts` is kept as a framework convention file (operator rule in the brief); the CI lint-typecheck lane runs before any build and is green on `main`.
+- *Duplicate docs (cat. 7):* none. Metric: for each pair of living markdown files, distinct lines longer than 40 characters shared, divided by the smaller file's count. The highest pair is 47% (8 of 17: the two watcher READMEs, sharing a template and rule bullets by design); the highest `docs/*.md` pair is 6%. All 30 rows of the 02-bootstrap §19 docs tree are present; `docs/DEPENDENCY_POLICY.md` (outside §19) is referenced by CI, CODEOWNERS and RULES.md.
+
+**Recorded deviations:** none against `docs/design/**` — no path was removed or moved, so no frozen reference was orphaned. Process notes: the C2 adversarial review was skipped by operator direction (with zero executed rows there was nothing to refute); commands ran on Node 22.23.3 from nvm because the shell default is Node 24 (engineStrict unchanged).
+
+**Reference sweep:** not needed — nothing was removed, merged or moved. `README.md` and the CLAUDE.md "Repository structure" are unchanged because the repo map is unchanged.
+
+**Baseline at `884e722` (before this record):** install, build, test, lint, typecheck, format:check all exit 0 (build/test/lint/typecheck: turbo 20/20 tasks each, 0 cached); infrastructure/ci node tests 28 + 23 + 37 pass, 0 fail; the ADR-0015 layout check, gate 4 and gate 5 live runs PASS; 20 workspaces; 277 tracked files. CI on `main` (run 37769232172): seven jobs green; Gate 6, Spectral/OpenAPI and ci-gates-complete red by design.
+
+**C2 verdict:** not run (operator: "skip C2"). QA verification of this record is run separately and reported with the change.
