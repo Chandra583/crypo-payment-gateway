@@ -1,0 +1,3324 @@
+# Gateway public API — OpenAPI 3.1, THE source of truth (DESIGN II.2.1; RULES.md §5.1).
+#
+# Authority: docs/design/03-lld-api-integrations.md §1–§4, §7 (resource specs,
+# auth, idempotency, pagination, the closed 20-slug error catalog); DESIGN.md
+# II.2.1–II.2.4, II.2.7; charter §2.7 (states), §2.9 (events), §2.10 (conventions).
+#
+# /v1 is additive-only (RULES.md §5.1): CI runs Spectral over this file, oasdiff
+# against the base branch (breaking changes fail), and refuses a spec change
+# without a CHANGELOG.md entry (DESIGN II.6.3). Enum notes: payment `status`
+# is CLOSED (charter §2.7); `chain`, `asset`, event types and problem slugs are
+# closed catalogs owned by @gateway/shared — the contract tests assert this
+# file's enums equal that package's vocabulary.
+#
+# Authored at P1.T7.S1 (2026-10-13). Placeholders: the `gateway.example`
+# hostnames stand in for the unpinned domain (GD-04).
+openapi: 3.1.0
+info:
+  title: Gateway API
+  version: '2026-10-01'
+  summary: Crypto payment gateway public API (v1)
+  description: |
+    Server-to-server REST API for creating payments, payment links and invoices,
+    managing apps, API keys and webhook endpoints, and reading events, rates and
+    the fee ledger. Payers never call this API; they use the hosted checkout.
+
+    **Versioning.** Path-versioned `/v1`, additive evolution only. The dated
+    schema revision (`api_version`, this document's `info.version`) is echoed in
+    webhook envelopes and only ever adds fields.
+
+    **Environments.** One host. A `pk_test_` key selects the sandbox: objects
+    carry `livemode: false`, data is partitioned, and chain slugs resolve to the
+    testnets. Chain slugs do not change between modes.
+
+    **Money.** Crypto amounts are integer base units serialized as JSON strings
+    (with `asset_decimals` and `*_display` companions); fiat amounts are integer
+    minor units as JSON numbers with an ISO-4217 `currency`.
+
+    **Errors.** Every non-2xx body is an RFC 9457 `application/problem+json`
+    document whose `type` ends in one of exactly twenty stable slugs.
+  contact:
+    name: Gateway developer docs
+    url: https://docs.gateway.example
+  x-api-version: '2026-10-01'
+# The closed problem catalog (P-02): exactly 20 slugs, with their HTTP status.
+# The slug is the contract; `type` = https://docs.<domain>/errors/<slug>.
+x-problem-slugs:
+  validation: 400
+  chain_unsupported: 400
+  authentication_error: 401
+  timestamp_out_of_range: 401
+  signature_invalid: 401
+  billing_suspended: 402
+  daily_limit_reached: 402
+  permission_denied: 403
+  ip_not_allowed: 403
+  account_suspended: 403
+  feature_not_available: 403
+  insufficient_plan: 403
+  not_found: 404
+  idempotency_conflict: 409
+  idempotency_in_flight: 409
+  state_conflict: 409
+  quote_expired: 409
+  rate_limited: 429
+  internal_error: 500
+  service_unavailable: 503
+servers:
+  - url: https://api.gateway.example
+    description: Production host (placeholder domain — GD-04). Live vs test is selected by the key prefix, not the host.
+security:
+  - ApiKey: []
+    Timestamp: []
+    Signature: []
+tags:
+  - name: payments
+    description: The core money-inbound object. One payment = one expected deposit to one per-payer address.
+  - name: payment_links
+    description: Reusable, shareable checkout entry points; each completed payer flow creates a fresh payment.
+  - name: invoices
+    description: Billing documents a human pays once. Invoice statuses are documentary; the payment is the money truth.
+  - name: payouts
+    description: Phase-2 surface. Returns `feature_not_available` (403) until enabled per merchant.
+  - name: apps
+    description: The integration app that owns keys, webhook endpoints and payments.
+  - name: api_keys
+    description: Scoped key pairs. The secret is returned exactly once.
+  - name: webhook_endpoints
+    description: Signed webhook destinations (multiple per app).
+  - name: events
+    description: The event store — exactly the envelope bytes that are delivered to webhooks.
+  - name: rates
+    description: Non-binding quote preview. The binding quote lives only inside a payment.
+  - name: balances
+    description: Read-only fee-ledger and usage view.
+  - name: test
+    description: Sandbox-only tools. Live keys get `not_found` on the whole `/v1/test/*` tree.
+
+paths:
+  /v1/payments:
+    post:
+      operationId: createPayment
+      tags: [payments]
+      summary: Create a payment
+      description: |
+        Prices in fiat and quotes crypto. With `asset` + `chain` the server binds a
+        deposit address and locks a quote immediately (response is already
+        `pending`); without them the payer picks at checkout (response is
+        `created` with `deposit_address: null`, `quote: null`).
+        `Idempotency-Key` is required (money-mutating create).
+      x-scope: write:payments
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentCreateRequest'
+      responses:
+        '201':
+          description: Payment created.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/PaymentRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listPayments
+      tags: [payments]
+      summary: List payments
+      description: |
+        Cursor pagination, newest first. Unknown query parameters are a
+        `validation` error, never ignored. Exact-match filters on up to four
+        app-declared indexed metadata keys (`metadata.<key>=`) are accepted as
+        well; they are declared on the `app` object and cannot be enumerated here.
+      x-scope: read
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+        - name: chain
+          in: query
+          schema:
+            $ref: '#/components/schemas/Chain'
+        - name: asset
+          in: query
+          schema:
+            $ref: '#/components/schemas/Asset'
+        - name: link_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/PaymentLinkId'
+        - name: invoice_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/InvoiceId'
+        - $ref: '#/components/parameters/CreatedGte'
+        - $ref: '#/components/parameters/CreatedLte'
+      responses:
+        '200':
+          description: A page of payments.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payments/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PaymentId'
+    get:
+      operationId: getPayment
+      tags: [payments]
+      summary: Retrieve a payment
+      x-scope: read
+      responses:
+        '200':
+          description: The payment.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payments/{id}/cancel:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PaymentId'
+    post:
+      operationId: cancelPayment
+      tags: [payments]
+      summary: Cancel a payment
+      description: |
+        Allowed in `created` or `pending` only (nothing detected). Sets `expired`
+        with `expiry_reason: "canceled"` and emits `payment.expired`. Any other
+        state is a `state_conflict`.
+      x-scope: write:payments
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '200':
+          description: The canceled payment.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payments/{id}/resolve:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PaymentId'
+    post:
+      operationId: resolvePayment
+      tags: [payments]
+      summary: Resolve an underpaid branch
+      description: |
+        `accept_partial` proceeds to sweep what arrived (`underpaid_accepted: true`);
+        `write_off` ends the payment as `failed` with
+        `failure_reason: "underpaid_written_off"`. Resolving a non-branch state is
+        a `state_conflict`.
+      x-scope: write:payments
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentResolveRequest'
+      responses:
+        '200':
+          description: The payment after resolution.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payment_links:
+    post:
+      operationId: createPaymentLink
+      tags: [payment_links]
+      summary: Create a payment link
+      x-scope: write:payments
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentLinkCreateRequest'
+      responses:
+        '201':
+          description: Payment link created.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentLink'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/PaymentRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listPaymentLinks
+      tags: [payment_links]
+      summary: List payment links
+      x-scope: read
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: active
+          in: query
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/CreatedGte'
+        - $ref: '#/components/parameters/CreatedLte'
+      responses:
+        '200':
+          description: A page of payment links.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentLinkList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payment_links/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PaymentLinkId'
+    get:
+      operationId: getPaymentLink
+      tags: [payment_links]
+      summary: Retrieve a payment link
+      x-scope: read
+      responses:
+        '200':
+          description: The payment link.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentLink'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payment_links/{id}/deactivate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PaymentLinkId'
+    post:
+      operationId: deactivatePaymentLink
+      tags: [payment_links]
+      summary: Deactivate a payment link
+      description: Stops new payments; in-flight payments finish normally.
+      x-scope: write:payments
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '200':
+          description: The deactivated link.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentLink'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/invoices:
+    post:
+      operationId: createInvoice
+      tags: [invoices]
+      summary: Create an invoice (draft)
+      x-scope: write:payments
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvoiceCreateRequest'
+      responses:
+        '201':
+          description: Invoice created as a draft.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/PaymentRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listInvoices
+      tags: [invoices]
+      summary: List invoices
+      x-scope: read
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/InvoiceStatus'
+        - $ref: '#/components/parameters/CreatedGte'
+        - $ref: '#/components/parameters/CreatedLte'
+      responses:
+        '200':
+          description: A page of invoices.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/invoices/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/InvoiceId'
+    get:
+      operationId: getInvoice
+      tags: [invoices]
+      summary: Retrieve an invoice
+      x-scope: read
+      responses:
+        '200':
+          description: The invoice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/invoices/{id}/finalize:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/InvoiceId'
+    post:
+      operationId: finalizeInvoice
+      tags: [invoices]
+      summary: Finalize a draft invoice
+      description: Freezes amounts and mints the payer URL. Only a `draft` can be finalized.
+      x-scope: write:payments
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '200':
+          description: The open invoice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/invoices/{id}/send:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/InvoiceId'
+    post:
+      operationId: sendInvoice
+      tags: [invoices]
+      summary: Email an open invoice
+      x-scope: write:payments
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '200':
+          description: The invoice; `email.deliver` reflects the send.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/invoices/{id}/void:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/InvoiceId'
+    post:
+      operationId: voidInvoice
+      tags: [invoices]
+      summary: Void an invoice
+      x-scope: write:payments
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '200':
+          description: The voided invoice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payouts:
+    post:
+      operationId: createPayout
+      tags: [payouts]
+      summary: Create a payout (Phase 2)
+      description: Returns `feature_not_available` (403) until payouts are enabled for the merchant.
+      x-scope: write:payouts
+      x-phase: 2
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayoutCreateRequest'
+      responses:
+        '201':
+          description: Payout created.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payout'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listPayouts
+      tags: [payouts]
+      summary: List payouts (Phase 2)
+      x-scope: read
+      x-phase: 2
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/CreatedGte'
+        - $ref: '#/components/parameters/CreatedLte'
+      responses:
+        '200':
+          description: A page of payouts.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payouts/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PayoutId'
+    get:
+      operationId: getPayout
+      tags: [payouts]
+      summary: Retrieve a payout (Phase 2)
+      x-scope: read
+      x-phase: 2
+      responses:
+        '200':
+          description: The payout.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payout'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payout_batches:
+    post:
+      operationId: createPayoutBatch
+      tags: [payouts]
+      summary: Create a payout batch (Phase 2)
+      description: Items are idempotent on `client_reference`; a malformed row rejects the whole batch with a `validation` problem listing row indexes.
+      x-scope: write:payouts
+      x-phase: 2
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayoutBatchCreateRequest'
+      responses:
+        '201':
+          description: Batch accepted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutBatch'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payout_batches/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PayoutBatchId'
+    get:
+      operationId: getPayoutBatch
+      tags: [payouts]
+      summary: Retrieve a payout batch (Phase 2)
+      x-scope: read
+      x-phase: 2
+      responses:
+        '200':
+          description: The batch.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutBatch'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/payout_batches/{id}/items:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PayoutBatchId'
+    get:
+      operationId: listPayoutBatchItems
+      tags: [payouts]
+      summary: List the payouts of a batch (Phase 2)
+      x-scope: read
+      x-phase: 2
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of the batch's payouts.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/apps/current:
+    get:
+      operationId: getCurrentApp
+      tags: [apps]
+      summary: Retrieve the authenticating app
+      x-scope: read
+      responses:
+        '200':
+          description: The app that owns the calling key.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: updateCurrentApp
+      tags: [apps]
+      summary: Update the authenticating app
+      x-scope: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppUpdateRequest'
+      responses:
+        '200':
+          description: The updated app.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/apps/{app_id}/api_keys:
+    parameters:
+      - name: app_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/AppId'
+    post:
+      operationId: createApiKey
+      tags: [api_keys]
+      summary: Create an API key
+      description: The `secret` is present in this response only. Scopes are immutable afterwards (rotate to change).
+      x-scope: admin
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyCreateRequest'
+      responses:
+        '201':
+          description: Key created; `secret` shown once.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyWithSecret'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listApiKeys
+      tags: [api_keys]
+      summary: List API keys
+      x-scope: admin
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of keys (never secrets).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/apps/{app_id}/api_keys/{key_id}:
+    parameters:
+      - name: app_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/AppId'
+      - name: key_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/ApiKeyId'
+    delete:
+      operationId: deleteApiKey
+      tags: [api_keys]
+      summary: Revoke an API key immediately
+      x-scope: admin
+      responses:
+        '204':
+          description: Revoked. A deleted key fails verification with `authentication_error`.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/apps/{app_id}/api_keys/{key_id}/rotate:
+    parameters:
+      - name: app_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/AppId'
+      - name: key_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/ApiKeyId'
+    post:
+      operationId: rotateApiKey
+      tags: [api_keys]
+      summary: Rotate an API key
+      description: Creates a successor (new id + secret, same scopes and allowlist) and sets the old key's `expires_at` to now + 24 h. Both keys authenticate during the grace window.
+      x-scope: admin
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '201':
+          description: The successor key; `secret` shown once.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyWithSecret'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/webhook_endpoints:
+    post:
+      operationId: createWebhookEndpoint
+      tags: [webhook_endpoints]
+      summary: Create a webhook endpoint
+      description: Management rides the scope of the events subscribed (`payment.*` needs `write:payments`, `payout.*`/`batch.completed` need `write:payouts`; `admin` covers any). The `secret` is present in this response only.
+      x-scope: per-event
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEndpointCreateRequest'
+      responses:
+        '201':
+          description: Endpoint created; `secret` shown once.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpointWithSecret'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      operationId: listWebhookEndpoints
+      tags: [webhook_endpoints]
+      summary: List webhook endpoints
+      x-scope: read
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of endpoints (secret hints only).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpointList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/webhook_endpoints/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WebhookEndpointId'
+    get:
+      operationId: getWebhookEndpoint
+      tags: [webhook_endpoints]
+      summary: Retrieve a webhook endpoint
+      x-scope: read
+      responses:
+        '200':
+          description: The endpoint.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: updateWebhookEndpoint
+      tags: [webhook_endpoints]
+      summary: Update a webhook endpoint
+      x-scope: per-event
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEndpointUpdateRequest'
+      responses:
+        '200':
+          description: The updated endpoint.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteWebhookEndpoint
+      tags: [webhook_endpoints]
+      summary: Remove a webhook endpoint
+      x-scope: per-event
+      responses:
+        '204':
+          description: Removed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/webhook_endpoints/{id}/rotate_secret:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WebhookEndpointId'
+    post:
+      operationId: rotateWebhookSecret
+      tags: [webhook_endpoints]
+      summary: Rotate the signing secret
+      description: Mints a new `whsec_…` (returned once); the old secret stays valid for 24 h, during which deliveries carry both signatures.
+      x-scope: admin
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '200':
+          description: The endpoint with its new `secret` (shown once).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpointWithSecret'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/webhook_endpoints/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WebhookEndpointId'
+    post:
+      operationId: testWebhookEndpoint
+      tags: [webhook_endpoints]
+      summary: Fire a synthetic event at the endpoint
+      description: Sends a signed event of the requested type with a fixture object and an `evt_test_…` id that is never stored.
+      x-scope: per-event
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookTestRequest'
+      responses:
+        '200':
+          description: The delivery attempt's outcome.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookTestResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/events:
+    get:
+      operationId: listEvents
+      tags: [events]
+      summary: List events
+      description: The reconciliation backstop — page forward by ULID cursor to converge without trusting delivery. Retention 13 months.
+      x-scope: read
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: type
+          in: query
+          schema:
+            $ref: '#/components/schemas/EventType'
+        - $ref: '#/components/parameters/CreatedGte'
+        - $ref: '#/components/parameters/CreatedLte'
+      responses:
+        '200':
+          description: A page of events.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/events/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/EventId'
+    get:
+      operationId: getEvent
+      tags: [events]
+      summary: Retrieve an event
+      x-scope: read
+      responses:
+        '200':
+          description: Exactly the envelope that was or will be delivered.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/rates:
+    get:
+      operationId: listRates
+      tags: [rates]
+      summary: Non-binding rate preview
+      x-scope: read
+      parameters:
+        - name: currency
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/Currency'
+        - name: pairs
+          in: query
+          required: true
+          description: Comma-separated `ASSET:chain` pairs, e.g. `USDT:tron,USDC:base`.
+          schema:
+            type: string
+            pattern: '^[A-Z]{3,5}:[a-z]+(,[A-Z]{3,5}:[a-z]+)*$'
+      responses:
+        '200':
+          description: Rates for the requested pairs.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/balances:
+    get:
+      operationId: getBalance
+      tags: [balances]
+      summary: Fee ledger and usage view
+      x-scope: read
+      responses:
+        '200':
+          description: The merchant's fee-ledger balance and today's usage.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Balance'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/balances/ledger_entries:
+    get:
+      operationId: listLedgerEntries
+      tags: [balances]
+      summary: List fee-ledger entries
+      x-scope: read
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/CreatedGte'
+        - $ref: '#/components/parameters/CreatedLte'
+      responses:
+        '200':
+          description: A page of ledger entries.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerEntryList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/test/payments/{id}/simulate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/PaymentId'
+    post:
+      operationId: simulatePayment
+      tags: [test]
+      summary: Drive a sandbox payment through the state machine
+      description: Test mode only (P-11). Emits the real webhooks. Illegal transitions are a `state_conflict`; live keys get `not_found`.
+      x-scope: write:payments
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SimulateRequest'
+      responses:
+        '200':
+          description: The transition that was applied.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimulateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /v1/test/debug/signature:
+    post:
+      operationId: debugSignature
+      tags: [test]
+      summary: Show the canonical string and expected signature for a request
+      description: Test mode only (P-10). Computed with the calling test key's secret so integrators can diff their canonicalization against the server's.
+      x-scope: read
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DebugSignatureRequest'
+      responses:
+        '200':
+          description: The server-side derivation.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DebugSignatureResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+      description: The key id (`pk_live_…` / `pk_test_…`). Safe to log.
+    Timestamp:
+      type: apiKey
+      in: header
+      name: X-Timestamp
+      description: Unix seconds at send time. Accepted within ±300 s of server time.
+    Signature:
+      type: apiKey
+      in: header
+      name: X-Signature
+      description: |
+        `v1=<lowercase hex HMAC-SHA256>` over the frozen four-line canonical string
+        (`X-Timestamp`, uppercase method, path + `?` + raw query, SHA-256 of the raw
+        body) keyed with the entire secret string as UTF-8. Space-separated list if
+        the client holds two secrets mid-rotation.
+
+  parameters:
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 'Required on money-mutating creates. ≤255 ASCII characters; a UUIDv4 or ULID derived from your own order id. Replays within 24 h return the stored response with the `Idempotency-Replayed` header set to true.'
+      schema:
+        $ref: '#/components/schemas/IdempotencyKey'
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Honored on every POST. Same semantics as the required form.
+      schema:
+        $ref: '#/components/schemas/IdempotencyKey'
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque, ULID-anchored. Treat as short-lived (valid ≥24 h).
+      schema:
+        type: string
+        maxLength: 512
+    CreatedGte:
+      name: created_gte
+      in: query
+      schema:
+        type: string
+        format: date-time
+    CreatedLte:
+      name: created_lte
+      in: query
+      schema:
+        type: string
+        format: date-time
+
+  headers:
+    XRequestId:
+      description: Bare ULID correlation id, echoed on every response and carried as `request_id` in problem documents.
+      schema:
+        $ref: '#/components/schemas/Ulid'
+    IdempotencyReplayed:
+      description: Present and `true` when this response was served from the idempotency store.
+      schema:
+        type: boolean
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
+        minimum: 0
+    RateLimitLimit:
+      description: Request quota per window (IETF RateLimit draft names, pinned per P-09).
+      schema:
+        type: integer
+    RateLimitRemaining:
+      schema:
+        type: integer
+    RateLimitReset:
+      description: Seconds until the window resets.
+      schema:
+        type: integer
+
+  responses:
+    BadRequest:
+      description: '`validation` (`errors[]` populated) or `chain_unsupported`.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: '`authentication_error`, `timestamp_out_of_range` (server time in `detail`) or `signature_invalid`.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PaymentRequired:
+      description: '`daily_limit_reached` (new payment creation only) or `billing_suspended` (never blocks sweeps, confirmations or reads).'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: '`permission_denied` (`required_scope`), `ip_not_allowed`, `account_suspended`, `feature_not_available` or `insufficient_plan`.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: "`not_found` — a missing id or another app's id, indistinguishable by design."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: '`idempotency_conflict`, `idempotency_in_flight` (with `Retry-After`), `state_conflict` (`current_status`) or `quote_expired`.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: '`rate_limited`.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: '`internal_error` — `request_id` is the support handle; retry with the same `Idempotency-Key`.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: '`service_unavailable` — retry with backoff.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    # ── primitives ─────────────────────────────────────────────────────────
+    Ulid:
+      type: string
+      description: Canonical 26-character Crockford base32 ULID, upper case.
+      pattern: '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    PaymentId:
+      type: string
+      pattern: '^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    PaymentLinkId:
+      type: string
+      pattern: '^link_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    InvoiceId:
+      type: string
+      pattern: '^inv_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    PayoutId:
+      type: string
+      pattern: '^po_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    PayoutBatchId:
+      type: string
+      pattern: '^batch_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    AppId:
+      type: string
+      pattern: '^app_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    ApiKeyId:
+      type: string
+      description: The public key identifier (prefix + ULID). Safe to log.
+      pattern: '^pk_(live|test)_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    WebhookEndpointId:
+      type: string
+      pattern: '^wh_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    EventId:
+      type: string
+      pattern: '^evt_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    DepositAddressId:
+      type: string
+      pattern: '^addr_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    ChainTxId:
+      type: string
+      pattern: '^tx_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    LedgerEntryId:
+      type: string
+      pattern: '^led_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    SubscriptionId:
+      type: string
+      pattern: '^sub_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+    IdempotencyKey:
+      type: string
+      minLength: 1
+      maxLength: 255
+      pattern: '^[\x21-\x7E]+$'
+    Timestamp:
+      type: string
+      format: date-time
+      description: RFC 3339, UTC.
+    Currency:
+      type: string
+      description: ISO-4217 code.
+      pattern: '^[A-Z]{3}$'
+    FiatAmount:
+      type: integer
+      description: Integer minor units (e.g. cents).
+      minimum: 0
+    CryptoAmount:
+      type: string
+      description: Integer base units as a decimal string (may exceed 2^53).
+      pattern: '^[0-9]+$'
+    DisplayAmount:
+      type: string
+      description: Presentation-only decimal rendering of a base-unit amount.
+      pattern: '^[0-9]+(\.[0-9]+)?$'
+    Chain:
+      type: string
+      description: Public chain slug. Closed set; test keys resolve each to its testnet without changing the slug.
+      enum: [ethereum, bsc, polygon, arbitrum, optimism, base, tron]
+    Asset:
+      type: string
+      description: Closed set; valid (asset, chain) pairs are served by `GET /v1/rates`.
+      enum: [ETH, BNB, POL, TRX, USDT, USDC]
+    Metadata:
+      type: object
+      description: Merchant key→value, ≤50 keys, ≤500 chars per value. Never shown to payers.
+      maxProperties: 50
+      additionalProperties:
+        type: string
+        maxLength: 500
+    Scope:
+      type: string
+      enum: [read, 'write:payments', 'write:payouts', admin]
+    EventType:
+      type: string
+      description: The closed webhook event catalog (charter §2.9).
+      enum:
+        - payment.created
+        - payment.detected
+        - payment.confirmed
+        - payment.completed
+        - payment.underpaid
+        - payment.overpaid
+        - payment.expired
+        - payment.failed
+        - payout.created
+        - payout.sent
+        - payout.confirmed
+        - payout.failed
+        - batch.completed
+
+    # ── errors ──────────────────────────────────────────────────────────────
+    # The 20-slug catalog itself is the top-level `x-problem-slugs` list (it is
+    # not a wire schema: RFC 9457 carries the slug inside `type`); Problem.type's
+    # pattern enumerates the same 20 and the contract tests assert both equal
+    # @gateway/shared's PROBLEM_CATALOG.
+    ProblemFieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+    Problem:
+      type: object
+      description: RFC 9457 problem document. `type` is `https://docs.<domain>/errors/<slug>`.
+      required: [type, title, status, request_id]
+      properties:
+        type:
+          type: string
+          format: uri
+          pattern: '^https://[^/]+/errors/(validation|chain_unsupported|authentication_error|timestamp_out_of_range|signature_invalid|billing_suspended|daily_limit_reached|permission_denied|ip_not_allowed|account_suspended|feature_not_available|insufficient_plan|not_found|idempotency_conflict|idempotency_in_flight|state_conflict|quote_expired|rate_limited|internal_error|service_unavailable)$'
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+          description: The request path.
+        request_id:
+          $ref: '#/components/schemas/Ulid'
+        errors:
+          type: array
+          description: Field-level detail for `validation`.
+          items:
+            $ref: '#/components/schemas/ProblemFieldError'
+        required_scope:
+          $ref: '#/components/schemas/Scope'
+        current_status:
+          $ref: '#/components/schemas/PaymentStatus'
+      additionalProperties: true
+
+    # ── payments ────────────────────────────────────────────────────────────
+    PaymentStatus:
+      type: string
+      description: CLOSED enum pinned to charter §2.7; will not grow within v1.
+      enum:
+        - created
+        - pending
+        - detected
+        - confirming
+        - confirmed
+        - energy_provisioning
+        - sweeping
+        - settled
+        - underpaid
+        - overpaid
+        - expired
+        - failed
+    PaymentStatusCode:
+      type: integer
+      description: Frozen numeric codes (8–9 reserved).
+      enum: [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13]
+    ExpiryReason:
+      type: string
+      enum: [window_elapsed, canceled]
+    Quote:
+      type: object
+      description: The binding quote. `rate` is display-grade; the two integer amounts bind.
+      required:
+        [fiat_amount, crypto_amount, crypto_amount_display, asset_decimals, rate, quote_expires_at]
+      properties:
+        fiat_amount:
+          $ref: '#/components/schemas/FiatAmount'
+        crypto_amount:
+          $ref: '#/components/schemas/CryptoAmount'
+        crypto_amount_display:
+          $ref: '#/components/schemas/DisplayAmount'
+        asset_decimals:
+          type: integer
+          minimum: 0
+          maximum: 30
+        rate:
+          type: string
+          description: Fiat units per one whole crypto unit, decimal string.
+          pattern: '^[0-9]+(\.[0-9]+)?$'
+        quote_expires_at:
+          $ref: '#/components/schemas/Timestamp'
+    Confirmations:
+      type: object
+      required: [count, required]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+        required:
+          type: integer
+          minimum: 1
+    ChainTx:
+      type: object
+      required: [id, type, chain, hash, amount, detected_at, confirmed_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/ChainTxId'
+        type:
+          type: string
+          enum: [deposit, sweep]
+        chain:
+          $ref: '#/components/schemas/Chain'
+        hash:
+          type: string
+          description: Transaction hash as the chain renders it (`0x…` on EVM, bare hex on TRON).
+          pattern: '^(0x)?[0-9a-fA-F]{64}$'
+        amount:
+          $ref: '#/components/schemas/CryptoAmount'
+        detected_at:
+          $ref: '#/components/schemas/Timestamp'
+        confirmed_at:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+    Underpayment:
+      type: object
+      required: [amount_remaining, amount_remaining_display, tolerance_bps, top_up_quote_expires_at]
+      properties:
+        amount_remaining:
+          $ref: '#/components/schemas/CryptoAmount'
+        amount_remaining_display:
+          $ref: '#/components/schemas/DisplayAmount'
+        tolerance_bps:
+          type: integer
+          minimum: 0
+        top_up_quote_expires_at:
+          $ref: '#/components/schemas/Timestamp'
+    Overpayment:
+      type: object
+      required: [amount_surplus, amount_surplus_display, refund_address]
+      properties:
+        amount_surplus:
+          $ref: '#/components/schemas/CryptoAmount'
+        amount_surplus_display:
+          $ref: '#/components/schemas/DisplayAmount'
+        refund_address:
+          type: [string, 'null']
+          description: Optionally captured from the payer at checkout. Refunds are out of band; nothing here promises one.
+    Payment:
+      type: object
+      required:
+        - id
+        - object
+        - livemode
+        - app_id
+        - status
+        - status_code
+        - status_label
+        - amount
+        - currency
+        - asset
+        - chain
+        - quote
+        - deposit_address
+        - address_id
+        - amount_paid
+        - amount_paid_display
+        - confirmations
+        - txs
+        - underpayment
+        - overpayment
+        - description
+        - metadata
+        - checkout_url
+        - success_url
+        - cancel_url
+        - expires_at
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: '#/components/schemas/PaymentId'
+        object:
+          type: string
+          const: payment
+        livemode:
+          type: boolean
+        app_id:
+          $ref: '#/components/schemas/AppId'
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        status_code:
+          $ref: '#/components/schemas/PaymentStatusCode'
+        status_label:
+          type: string
+          description: Human label for `status` (GD-61 draft until ratified).
+        amount:
+          $ref: '#/components/schemas/FiatAmount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        asset:
+          oneOf:
+            - $ref: '#/components/schemas/Asset'
+            - type: 'null'
+        chain:
+          oneOf:
+            - $ref: '#/components/schemas/Chain'
+            - type: 'null'
+        quote:
+          oneOf:
+            - $ref: '#/components/schemas/Quote'
+            - type: 'null'
+        deposit_address:
+          type: [string, 'null']
+          description: Null until a rail is chosen.
+        address_id:
+          oneOf:
+            - $ref: '#/components/schemas/DepositAddressId'
+            - type: 'null'
+        amount_paid:
+          $ref: '#/components/schemas/CryptoAmount'
+        amount_paid_display:
+          $ref: '#/components/schemas/DisplayAmount'
+        confirmations:
+          $ref: '#/components/schemas/Confirmations'
+        txs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChainTx'
+        underpayment:
+          oneOf:
+            - $ref: '#/components/schemas/Underpayment'
+            - type: 'null'
+        overpayment:
+          oneOf:
+            - $ref: '#/components/schemas/Overpayment'
+            - type: 'null'
+        underpaid_accepted:
+          type: boolean
+          description: Present after `accept_partial`.
+        expiry_reason:
+          $ref: '#/components/schemas/ExpiryReason'
+        failure_reason:
+          type: string
+          description: Present when `status` is `failed`, e.g. `underpaid_written_off`.
+        link_id:
+          $ref: '#/components/schemas/PaymentLinkId'
+        invoice_id:
+          $ref: '#/components/schemas/InvoiceId'
+        description:
+          type: [string, 'null']
+          maxLength: 500
+        metadata:
+          oneOf:
+            - $ref: '#/components/schemas/Metadata'
+            - type: 'null'
+        checkout_url:
+          type: string
+          format: uri
+        success_url:
+          type: [string, 'null']
+          format: uri
+        cancel_url:
+          type: [string, 'null']
+          format: uri
+        expires_at:
+          $ref: '#/components/schemas/Timestamp'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    PaymentCreateRequest:
+      type: object
+      required: [amount, currency]
+      additionalProperties: false
+      properties:
+        amount:
+          $ref: '#/components/schemas/FiatAmount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        asset:
+          $ref: '#/components/schemas/Asset'
+        chain:
+          $ref: '#/components/schemas/Chain'
+        description:
+          type: string
+          maxLength: 500
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        success_url:
+          type: string
+          format: uri
+          pattern: '^https://'
+        cancel_url:
+          type: string
+          format: uri
+          pattern: '^https://'
+        expires_in:
+          type: integer
+          description: Seconds. Default 3600.
+          minimum: 600
+          maximum: 86400
+          default: 3600
+        payer_email:
+          type: string
+          format: email
+    PaymentResolveRequest:
+      type: object
+      required: [action]
+      additionalProperties: false
+      properties:
+        action:
+          type: string
+          enum: [accept_partial, write_off]
+    PaymentList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Payment'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+
+    # ── payment links ───────────────────────────────────────────────────────
+    PaymentLink:
+      type: object
+      required:
+        [
+          id,
+          object,
+          livemode,
+          url,
+          active,
+          amount_type,
+          amount,
+          currency,
+          min_amount,
+          max_amount,
+          description,
+          reusable,
+          max_uses,
+          uses,
+          expires_at,
+          metadata,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id:
+          $ref: '#/components/schemas/PaymentLinkId'
+        object:
+          type: string
+          const: payment_link
+        livemode:
+          type: boolean
+        url:
+          type: string
+          format: uri
+        active:
+          type: boolean
+        amount_type:
+          type: string
+          enum: [fixed, open]
+        amount:
+          oneOf:
+            - $ref: '#/components/schemas/FiatAmount'
+            - type: 'null'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        min_amount:
+          oneOf:
+            - $ref: '#/components/schemas/FiatAmount'
+            - type: 'null'
+        max_amount:
+          oneOf:
+            - $ref: '#/components/schemas/FiatAmount'
+            - type: 'null'
+        description:
+          type: [string, 'null']
+          maxLength: 500
+        reusable:
+          type: boolean
+          const: true
+        max_uses:
+          type: [integer, 'null']
+          minimum: 1
+        uses:
+          type: integer
+          minimum: 0
+        expires_at:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        metadata:
+          oneOf:
+            - $ref: '#/components/schemas/Metadata'
+            - type: 'null'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    PaymentLinkCreateRequest:
+      type: object
+      required: [amount_type, currency]
+      additionalProperties: false
+      properties:
+        amount_type:
+          type: string
+          enum: [fixed, open]
+        amount:
+          $ref: '#/components/schemas/FiatAmount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        min_amount:
+          $ref: '#/components/schemas/FiatAmount'
+        max_amount:
+          $ref: '#/components/schemas/FiatAmount'
+        description:
+          type: string
+          maxLength: 500
+        max_uses:
+          type: integer
+          minimum: 1
+        expires_at:
+          $ref: '#/components/schemas/Timestamp'
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+    PaymentLinkList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentLink'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+
+    # ── invoices ────────────────────────────────────────────────────────────
+    InvoiceStatus:
+      type: string
+      description: Documentary statuses; `paid` flips only on the payment's `settled`.
+      enum: [draft, open, paid, void, past_due]
+    LineItem:
+      type: object
+      required: [description, quantity, unit_amount, amount]
+      properties:
+        description:
+          type: string
+          maxLength: 500
+        quantity:
+          type: integer
+          minimum: 1
+        unit_amount:
+          $ref: '#/components/schemas/FiatAmount'
+        amount:
+          $ref: '#/components/schemas/FiatAmount'
+    LineItemInput:
+      type: object
+      required: [description, quantity, unit_amount]
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+          maxLength: 500
+        quantity:
+          type: integer
+          minimum: 1
+        unit_amount:
+          $ref: '#/components/schemas/FiatAmount'
+    InvoiceEmail:
+      type: object
+      required: [deliver, to, cc]
+      properties:
+        deliver:
+          type: boolean
+        to:
+          type: [string, 'null']
+          format: email
+        cc:
+          type: array
+          items:
+            type: string
+            format: email
+    InvoiceReminders:
+      type: object
+      required: [enabled, schedule]
+      properties:
+        enabled:
+          type: boolean
+        schedule:
+          type: array
+          description: Offsets relative to `due_date`, e.g. `-3d`, `0d`, `+3d`.
+          items:
+            type: string
+            pattern: '^[+-]?[0-9]+d$'
+    Invoice:
+      type: object
+      required:
+        [
+          id,
+          object,
+          livemode,
+          number,
+          status,
+          line_items,
+          amount_total,
+          currency,
+          due_date,
+          url,
+          payment_id,
+          email,
+          reminders,
+          memo,
+          metadata,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id:
+          $ref: '#/components/schemas/InvoiceId'
+        object:
+          type: string
+          const: invoice
+        livemode:
+          type: boolean
+        number:
+          type: [string, 'null']
+          description: '`INV-{YYYY}-{6-digit per-merchant sequence}` once finalized (format pinned per P-09).'
+        status:
+          $ref: '#/components/schemas/InvoiceStatus'
+        line_items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LineItem'
+        amount_total:
+          $ref: '#/components/schemas/FiatAmount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        due_date:
+          type: string
+          format: date
+        url:
+          type: [string, 'null']
+          format: uri
+          description: Minted at finalize.
+        payment_id:
+          oneOf:
+            - $ref: '#/components/schemas/PaymentId'
+            - type: 'null'
+        email:
+          $ref: '#/components/schemas/InvoiceEmail'
+        reminders:
+          $ref: '#/components/schemas/InvoiceReminders'
+        memo:
+          type: [string, 'null']
+          maxLength: 2000
+        metadata:
+          oneOf:
+            - $ref: '#/components/schemas/Metadata'
+            - type: 'null'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    InvoiceCreateRequest:
+      type: object
+      required: [line_items, currency, due_date]
+      additionalProperties: false
+      properties:
+        line_items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/LineItemInput'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        due_date:
+          type: string
+          format: date
+        email:
+          type: object
+          additionalProperties: false
+          properties:
+            deliver:
+              type: boolean
+            to:
+              type: string
+              format: email
+            cc:
+              type: array
+              items:
+                type: string
+                format: email
+        reminders:
+          $ref: '#/components/schemas/InvoiceReminders'
+        memo:
+          type: string
+          maxLength: 2000
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+    InvoiceList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Invoice'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+
+    # ── payouts (Phase 2) ───────────────────────────────────────────────────
+    PayoutStatus:
+      type: string
+      enum: [created, approved, queued, signed, broadcast, confirming, confirmed, failed]
+    PayoutStatusCode:
+      type: integer
+      enum: [0, 1, 2, 3, 4, 5, 6, 9]
+    Payout:
+      type: object
+      required:
+        [
+          id,
+          object,
+          livemode,
+          status,
+          status_code,
+          status_label,
+          asset,
+          chain,
+          amount,
+          destination,
+          description,
+          client_reference,
+          fee,
+          tx,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id:
+          $ref: '#/components/schemas/PayoutId'
+        object:
+          type: string
+          const: payout
+        livemode:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/PayoutStatus'
+        status_code:
+          $ref: '#/components/schemas/PayoutStatusCode'
+        status_label:
+          type: string
+        asset:
+          $ref: '#/components/schemas/Asset'
+        chain:
+          $ref: '#/components/schemas/Chain'
+        amount:
+          $ref: '#/components/schemas/CryptoAmount'
+        destination:
+          type: string
+        description:
+          type: [string, 'null']
+        client_reference:
+          type: [string, 'null']
+        fee:
+          type: object
+          required: [network_fee_estimate]
+          properties:
+            network_fee_estimate:
+              $ref: '#/components/schemas/CryptoAmount'
+        tx:
+          oneOf:
+            - $ref: '#/components/schemas/ChainTx'
+            - type: 'null'
+        batch_id:
+          $ref: '#/components/schemas/PayoutBatchId'
+        metadata:
+          oneOf:
+            - $ref: '#/components/schemas/Metadata'
+            - type: 'null'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    PayoutCreateRequest:
+      type: object
+      required: [asset, chain, amount, destination]
+      additionalProperties: false
+      properties:
+        asset:
+          $ref: '#/components/schemas/Asset'
+        chain:
+          $ref: '#/components/schemas/Chain'
+        amount:
+          $ref: '#/components/schemas/CryptoAmount'
+        destination:
+          type: string
+        description:
+          type: string
+          maxLength: 500
+        client_reference:
+          type: string
+          maxLength: 255
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+    PayoutList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Payout'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+    PayoutBatch:
+      type: object
+      required: [id, object, livemode, status, counts, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/PayoutBatchId'
+        object:
+          type: string
+          const: payout_batch
+        livemode:
+          type: boolean
+        status:
+          type: string
+          enum: [processing, completed]
+        counts:
+          type: object
+          required: [total, confirmed, failed]
+          properties:
+            total:
+              type: integer
+              minimum: 0
+            confirmed:
+              type: integer
+              minimum: 0
+            failed:
+              type: integer
+              minimum: 0
+        metadata:
+          oneOf:
+            - $ref: '#/components/schemas/Metadata'
+            - type: 'null'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    PayoutBatchCreateRequest:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: object
+            required: [asset, chain, amount, destination, client_reference]
+            additionalProperties: false
+            properties:
+              asset:
+                $ref: '#/components/schemas/Asset'
+              chain:
+                $ref: '#/components/schemas/Chain'
+              amount:
+                $ref: '#/components/schemas/CryptoAmount'
+              destination:
+                type: string
+              client_reference:
+                type: string
+                maxLength: 255
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+
+    # ── apps and keys ───────────────────────────────────────────────────────
+    App:
+      type: object
+      required:
+        [
+          id,
+          object,
+          livemode,
+          name,
+          url,
+          underpay_tolerance_bps,
+          overpay_tolerance_bps,
+          underpaid_auto_resolve,
+          indexed_metadata_keys,
+          metadata,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id:
+          $ref: '#/components/schemas/AppId'
+        object:
+          type: string
+          const: app
+        livemode:
+          type: boolean
+        name:
+          type: string
+          maxLength: 200
+        url:
+          type: [string, 'null']
+          format: uri
+        underpay_tolerance_bps:
+          type: integer
+          minimum: 0
+          description: Default 50 bps (CR-16).
+        overpay_tolerance_bps:
+          type: integer
+          minimum: 0
+          description: Effective bound is max(100 bps, dust floor) (CR-16).
+        underpaid_auto_resolve:
+          type: string
+          enum: [accept_partial, write_off]
+          description: Applied 24 h after `expires_at` to unresolved underpayments.
+        indexed_metadata_keys:
+          type: [array, 'null']
+          maxItems: 4
+          items:
+            type: string
+        metadata:
+          oneOf:
+            - $ref: '#/components/schemas/Metadata'
+            - type: 'null'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    AppUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          maxLength: 200
+        url:
+          type: string
+          format: uri
+    ApiKey:
+      type: object
+      required:
+        [
+          id,
+          object,
+          app_id,
+          livemode,
+          scopes,
+          ip_allowlist,
+          last_used_at,
+          last_used_ip,
+          expires_at,
+          metadata,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id:
+          $ref: '#/components/schemas/ApiKeyId'
+        object:
+          type: string
+          const: api_key
+        app_id:
+          $ref: '#/components/schemas/AppId'
+        livemode:
+          type: boolean
+        scopes:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/Scope'
+        ip_allowlist:
+          type: [array, 'null']
+          maxItems: 20
+          items:
+            type: string
+            description: CIDR, v4 or v6.
+        last_used_at:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        last_used_ip:
+          type: [string, 'null']
+        expires_at:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+          description: Set to now + 24 h on the predecessor by `/rotate`.
+        metadata:
+          oneOf:
+            - $ref: '#/components/schemas/Metadata'
+            - type: 'null'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    ApiKeyWithSecret:
+      allOf:
+        - $ref: '#/components/schemas/ApiKey'
+        - type: object
+          required: [secret]
+          properties:
+            secret:
+              type: string
+              description: '`sk_live_`/`sk_test_` + 43 base64url chars. Present in create/rotate responses only; never readable afterwards.'
+              pattern: '^sk_(live|test)_[A-Za-z0-9_-]{43}$'
+    ApiKeyCreateRequest:
+      type: object
+      required: [scopes]
+      additionalProperties: false
+      properties:
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/Scope'
+        ip_allowlist:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+    ApiKeyList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKey'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+
+    # ── webhook endpoints ───────────────────────────────────────────────────
+    WebhookEventSelector:
+      type: string
+      description: An explicit event type or a wildcard family (`payment.*`, `payout.*`).
+      pattern: '^(payment\.(created|detected|confirmed|completed|underpaid|overpaid|expired|failed|\*)|payout\.(created|sent|confirmed|failed|\*)|batch\.completed)$'
+    WebhookEndpoint:
+      type: object
+      required:
+        [
+          id,
+          object,
+          livemode,
+          url,
+          events,
+          disabled,
+          secret_hint,
+          last_delivery,
+          description,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id:
+          $ref: '#/components/schemas/WebhookEndpointId'
+        object:
+          type: string
+          const: webhook_endpoint
+        livemode:
+          type: boolean
+        url:
+          type: string
+          format: uri
+          pattern: '^https://'
+        events:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/WebhookEventSelector'
+        disabled:
+          type: boolean
+        secret_hint:
+          type: string
+          description: First characters of the secret, e.g. `whsec_YsTM…`.
+        last_delivery:
+          oneOf:
+            - type: object
+              required: [at, status]
+              properties:
+                at:
+                  $ref: '#/components/schemas/Timestamp'
+                status:
+                  type: integer
+            - type: 'null'
+        description:
+          type: [string, 'null']
+          maxLength: 500
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    WebhookEndpointWithSecret:
+      allOf:
+        - $ref: '#/components/schemas/WebhookEndpoint'
+        - type: object
+          required: [secret]
+          properties:
+            secret:
+              type: string
+              description: Full `whsec_…` value, present in create/rotate responses only.
+              pattern: '^whsec_[A-Za-z0-9_-]{24,}$'
+    WebhookEndpointCreateRequest:
+      type: object
+      required: [url]
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          format: uri
+          pattern: '^https://'
+        events:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/WebhookEventSelector'
+          description: Defaults to every type the key's scopes may subscribe to.
+        description:
+          type: string
+          maxLength: 500
+    WebhookEndpointUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        url:
+          type: string
+          format: uri
+          pattern: '^https://'
+        events:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/WebhookEventSelector'
+        disabled:
+          type: boolean
+        description:
+          type: string
+          maxLength: 500
+    WebhookTestRequest:
+      type: object
+      required: [type]
+      additionalProperties: false
+      properties:
+        type:
+          $ref: '#/components/schemas/EventType'
+    WebhookTestResult:
+      type: object
+      required: [object, event_id, delivered, response_status, latency_ms]
+      properties:
+        object:
+          type: string
+          const: webhook_test
+        event_id:
+          type: string
+          pattern: '^evt_test_[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+        delivered:
+          type: boolean
+        response_status:
+          type: [integer, 'null']
+        latency_ms:
+          type: [integer, 'null']
+          minimum: 0
+        error:
+          type: string
+    WebhookEndpointList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookEndpoint'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+
+    # ── events ──────────────────────────────────────────────────────────────
+    Event:
+      type: object
+      description: The frozen delivery envelope. `livemode` rides on the object.
+      required: [id, type, created_at, api_version, data]
+      properties:
+        id:
+          $ref: '#/components/schemas/EventId'
+        type:
+          $ref: '#/components/schemas/EventType'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        api_version:
+          type: string
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        data:
+          type: object
+          required: [object]
+          properties:
+            object:
+              oneOf:
+                - $ref: '#/components/schemas/Payment'
+                - $ref: '#/components/schemas/Payout'
+                - $ref: '#/components/schemas/PayoutBatch'
+    EventList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Event'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+
+    # ── rates and balances ──────────────────────────────────────────────────
+    Rate:
+      type: object
+      required: [asset, chain, rate, as_of]
+      properties:
+        asset:
+          $ref: '#/components/schemas/Asset'
+        chain:
+          $ref: '#/components/schemas/Chain'
+        rate:
+          type: string
+          description: Non-binding, fiat units per one whole crypto unit.
+          pattern: '^[0-9]+(\.[0-9]+)?$'
+        as_of:
+          $ref: '#/components/schemas/Timestamp'
+    RateList:
+      type: object
+      required: [object, data]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Rate'
+    Balance:
+      type: object
+      required: [object, livemode, fee_ledger, usage_today, as_of]
+      properties:
+        object:
+          type: string
+          const: balance
+        livemode:
+          type: boolean
+        fee_ledger:
+          type: object
+          required: [currency, unbilled_fees, credits]
+          properties:
+            currency:
+              $ref: '#/components/schemas/Currency'
+            unbilled_fees:
+              $ref: '#/components/schemas/FiatAmount'
+            credits:
+              $ref: '#/components/schemas/FiatAmount'
+        usage_today:
+          type: object
+          required: [date, settled_payments, plan_included, value_ceiling, subscription_id]
+          properties:
+            date:
+              type: string
+              format: date
+            settled_payments:
+              type: integer
+              minimum: 0
+            plan_included:
+              type: integer
+              minimum: 0
+            value_ceiling:
+              $ref: '#/components/schemas/FiatAmount'
+            subscription_id:
+              $ref: '#/components/schemas/SubscriptionId'
+        as_of:
+          $ref: '#/components/schemas/Timestamp'
+    LedgerEntry:
+      type: object
+      required: [id, type, amount, currency, payment_id, description, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/LedgerEntryId'
+        type:
+          type: string
+          enum: [overage_fee, gas_rebill, value_cap_fee, invoice_settlement, credit_grant]
+        amount:
+          type: integer
+          description: Signed minor units.
+        currency:
+          $ref: '#/components/schemas/Currency'
+        payment_id:
+          oneOf:
+            - $ref: '#/components/schemas/PaymentId'
+            - type: 'null'
+        description:
+          type: string
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    LedgerEntryList:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
+        has_more:
+          type: boolean
+        next_cursor:
+          type: [string, 'null']
+
+    # ── sandbox tools ───────────────────────────────────────────────────────
+    SimulateRequest:
+      type: object
+      required: [scenario]
+      additionalProperties: false
+      properties:
+        scenario:
+          type: string
+          enum: [detected, confirm, underpay, overpay, expire]
+        amount:
+          $ref: '#/components/schemas/CryptoAmount'
+    SimulateResponse:
+      type: object
+      required: [payment, applied]
+      properties:
+        payment:
+          $ref: '#/components/schemas/Payment'
+        applied:
+          type: object
+          required: [from_status, to_status, event_emitted]
+          properties:
+            from_status:
+              $ref: '#/components/schemas/PaymentStatus'
+            to_status:
+              $ref: '#/components/schemas/PaymentStatus'
+            event_emitted:
+              oneOf:
+                - $ref: '#/components/schemas/EventType'
+                - type: 'null'
+    DebugSignatureRequest:
+      type: object
+      required: [method, path, query, body, timestamp]
+      additionalProperties: false
+      properties:
+        method:
+          type: string
+          enum: [GET, POST, PATCH, DELETE]
+        path:
+          type: string
+          pattern: '^/v1/'
+        query:
+          type: string
+          description: Raw query string without the leading `?`; empty when none.
+        body:
+          type: string
+          description: The exact raw body bytes as a string; empty for no body.
+        timestamp:
+          type: integer
+          minimum: 0
+    DebugSignatureResponse:
+      type: object
+      required: [canonical_string, body_sha256, expected_signature]
+      properties:
+        canonical_string:
+          type: string
+        body_sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        expected_signature:
+          type: string
+          pattern: '^v1=[0-9a-f]{64}$'

@@ -1,0 +1,59 @@
+{
+  "name": "getPayment — 200, the 03-lld §6.6 payment.underpaid object verbatim (branch block populated)",
+  "operationId": "getPayment",
+  "response": {
+    "status": 200,
+    "body": {
+      "id": "pay_01M3VB69HRPTX6BDD238TPYWX6",
+      "object": "payment",
+      "livemode": true,
+      "app_id": "app_01M2YXHNZ0KKC67MXE869KR2WK",
+      "status": "underpaid",
+      "status_code": 10,
+      "status_label": "Underpaid — awaiting top-up",
+      "amount": 25000,
+      "currency": "USD",
+      "asset": "USDC",
+      "chain": "base",
+      "quote": {
+        "fiat_amount": 25000,
+        "crypto_amount": "250050010",
+        "crypto_amount_display": "250.050010",
+        "asset_decimals": 6,
+        "rate": "0.9998",
+        "quote_expires_at": "2026-10-01T09:17:11Z"
+      },
+      "deposit_address": "0x0ae0d3856f700a6c5b05d23b71aa3eca52d7ad4b",
+      "address_id": "addr_01M3VB69HRP5561NTDHCQV4HFN",
+      "amount_paid": "200000000",
+      "amount_paid_display": "200.000000",
+      "confirmations": { "count": 12, "required": 12 },
+      "txs": [
+        {
+          "id": "tx_01M3VBBGHGE9D6NP6AQSV64B0P",
+          "type": "deposit",
+          "chain": "base",
+          "hash": "0xc149d054e67af946b8a87882a9e538efc9059b9c3ffd9c1591e28a04f1d72cdc",
+          "amount": "200000000",
+          "detected_at": "2026-10-01T09:05:02Z",
+          "confirmed_at": "2026-10-01T09:07:30Z"
+        }
+      ],
+      "underpayment": {
+        "amount_remaining": "50050010",
+        "amount_remaining_display": "50.050010",
+        "tolerance_bps": 50,
+        "top_up_quote_expires_at": "2026-10-01T09:22:30Z"
+      },
+      "overpayment": null,
+      "description": "Invoice INV-2026-0042",
+      "metadata": { "order_id": "SO-1077" },
+      "checkout_url": "https://pay.gateway.example/p/pay_01M3VB69HRPTX6BDD238TPYWX6",
+      "success_url": null,
+      "cancel_url": null,
+      "expires_at": "2026-10-01T10:02:11Z",
+      "created_at": "2026-10-01T09:02:11Z",
+      "updated_at": "2026-10-01T09:07:30Z"
+    }
+  }
+}

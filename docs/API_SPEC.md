@@ -4,7 +4,7 @@
 
 **Sources (authoritative):** `docs/design/03-lld-api-integrations.md` §0–§4 (auth §1.3–§1.4, key lifecycle §1.5, scopes §1.6, IP allowlist §1.7, rate limits §1.8, resources §2, idempotency §3, pagination/errors §4), §7 (sandbox); `docs/design/DESIGN.md` II.2 (II.2.1–II.2.7); `docs/design/00-design-charter.md` §2.10 (conventions pin); `docs/design/bootstrap/02-project-bootstrap.md` §25, §29.
 
-**Supersession:** This doc summarizes; docs/design/ governs until an explicit supersession note appears here. **Once `packages/api-contract/openapi.yaml` exists (M1/P1.T7), the YAML is the single executable source of truth** (DESIGN II.2.1); this doc stays the orientation layer.
+**Supersession:** This doc summarizes; docs/design/ governs until an explicit supersession note appears here. **`packages/api-contract/openapi.yaml` exists since P1.T7.S1 (2026-10-13) and is the single executable source of truth** (DESIGN II.2.1); this doc stays the orientation layer. Where the YAML and this doc differ, the YAML wins and this doc is the defect.
 
 ## OpenAPI-first (pinned)
 
@@ -36,6 +36,6 @@ Same API, same host, same webhook machinery; `pk_test_` flips `livemode:false`, 
 
 ## Repo-operational notes
 
-- P1.T7 builds `packages/api-contract` (spec skeleton + codegen) and `packages/auth` (HMAC sign/verify ±300 s, 20-slug problem+json, idempotency store); the 03-lld §1.4 vectors are committed CI fixtures validating both directions.
+- **P1.T7.S1/S2 landed 2026-10-13:** `packages/api-contract` holds the spec (38 operations), `.spectral.yaml`, `CHANGELOG.md`, committed `openapi-typescript` output and the golden-pair contract tests; `packages/auth` holds HMAC sign/verify (±300 s, pinned order 1–5), the problem builder over `@gateway/shared`'s 20-slug catalog, and the idempotency store contract + in-memory implementation; the 03-lld §1.4 vectors are committed CI fixtures (`packages/auth/fixtures/hmac-vectors.json`) validating both directions. CI's `api-contract` job runs Spectral → codegen drift → oasdiff (breaking = fail) → changelog enforcement (`infrastructure/ci/api-contract/`).
 - Versioning/deprecation: additive-only in `/v1`; 12-month deprecation window, `Deprecation`/`Sunset` headers ⚠ (DESIGN II.6.3).
 - Open items: P-09 ⚠ set (RateLimit header names, metadata index keys, invoice number format), GD-37/38/39/40 (egress IPs, auto-disable, nonce cache, SDKs), in-flight watchdog ⚠. Live register: `docs/DECISION_LOG.md`.

@@ -1,0 +1,27 @@
+{
+  "$comment": "HMAC golden vectors — the 03-lld §1.4 worked examples VERBATIM (DESIGN II.2.2; RULES.md §8.5). Published documentation values, not live credentials: no account or endpoint accepts this key pair. Allowlisted by exact value in .gitleaks.toml. Do not re-derive; a mismatch here is a defect in the implementation.",
+  "key_id": "pk_live_01M2YXHZQGWRB8Q1M2JE73J8AR",
+  "secret": "sk_live_sp-LVwjwmUiDMv9vCedEv5excU6aPft6GgIa1pnJwcs",
+  "vectors": [
+    {
+      "name": "POST /v1/payments with body (03-lld §1.4)",
+      "timestamp": "1790847000",
+      "method": "POST",
+      "path_with_query": "/v1/payments",
+      "body": "{\"amount\":10000,\"currency\":\"USD\",\"asset\":\"USDT\",\"chain\":\"tron\",\"description\":\"Order SO-1042\",\"metadata\":{\"order_id\":\"SO-1042\"},\"success_url\":\"https://shop.example/thanks\",\"cancel_url\":\"https://shop.example/cart\"}",
+      "body_sha256": "d848237aee1b423b43786553fcc3690c4696dd4b801e451bc401dba0455892ae",
+      "canonical": "1790847000\nPOST\n/v1/payments\nd848237aee1b423b43786553fcc3690c4696dd4b801e451bc401dba0455892ae",
+      "signature": "v1=2fab3a501b12bc38cda2229d22517ed87d58047f76e3bef40d84cbf30b903c21"
+    },
+    {
+      "name": "GET /v1/payments with query, empty body (03-lld §1.4)",
+      "timestamp": "1790847042",
+      "method": "GET",
+      "path_with_query": "/v1/payments?status=settled&limit=20",
+      "body": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical": "1790847042\nGET\n/v1/payments?status=settled&limit=20\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "v1=d671d27f674ff68ebc7078e004f40bf26f1ebb0ea72c466596d9ef15c17ecf98"
+    }
+  ]
+}
