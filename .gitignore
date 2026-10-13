@@ -37,6 +37,7 @@ secrets/
 node_modules/
 dist/
 build/
+docs/
 out/
 .next/
 .turbo/
