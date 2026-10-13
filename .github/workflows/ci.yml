@@ -8,22 +8,20 @@
 # to obtain a green build. Re-running until green without a fix is the same
 # violation. Changes to this file are human-reviewed PRs (CODEOWNERS).
 #
-# STATUS 2026-10-08 (P1.T4.S1 — gates implemented):
+# STATUS 2026-10-13 (P1.T4.S1 gates implemented; gate 6 with P1.T3.S1):
 #   gate 1 secret scan      -> secret-scan        REAL (gitleaks, diffs+history)
 #   gate 2 dependency audit -> dependency-audit   REAL (pnpm audit + Renovate)
 #   gate 3 SAST             -> sast               REAL (semgrep, .semgrep.yml)
 #   gate 4 bundle scan      -> bundle-scan        REAL (our scanner, post-build)
 #   gate 5 headers/CSP      -> headers-csp        REAL (asserts live responses)
-#   gate 6 IaC scan         -> iac-scan           FAILS CLOSED — needs the
-#                              Terraform tree from P1.T3.S1. Wired and in
-#                              `needs`, so it blocks; it is unimplemented,
-#                              not merely red.
+#   gate 6 IaC scan         -> iac-scan           REAL since P1.T3.S1 (credential-
+#                              free Terraform plans → Trivy → iac-policy)
 #   Spectral + breaking-change + changelog -> api-contract  FAILS CLOSED —
 #                              needs packages/api-contract/openapi.yaml (P1.T7).
 #   baseline lanes          -> lint-typecheck, tests   REAL since P1.T1.
 #
-# So `ci-gates-complete` stays RED until P1.T3 and P1.T7 land. That is correct
-# and deliberate: a gate with no subject fails rather than pretends.
+# So `ci-gates-complete` stays RED until P1.T7 lands. That is correct and
+# deliberate: a gate with no subject fails rather than pretends.
 #
 # HARDENING REQUIRED BEFORE THESE GATES ARE TRUSTED FOR RELEASE:
 # the third-party actions below are pinned by TAG, not by commit SHA, and tags
@@ -191,6 +189,8 @@ jobs:
         run: node --test infrastructure/ci/bundle-scan/scan.test.mjs
       - name: Test (gate 5 header checker)
         run: node --test infrastructure/ci/headers-check/check.test.mjs
+      - name: Test (gate 6 policy checker)
+        run: node --test infrastructure/ci/iac-policy/check.test.mjs
 
   # ───────────────────────────────── GATE 4 ─────────────────────────────────
   bundle-scan:
@@ -249,15 +249,25 @@ jobs:
       # TODO(P4/P5): add the nonce assertion.
 
   # ───────────────────────────────── GATE 6 ─────────────────────────────────
+  # "Terraform plan checked for public-S3 / open-SG regressions; signer subnet
+  # rules are policy-as-code with a required second review (CODEOWNERS)."
+  # gate6.sh plans dev, sandbox and prod with NO cloud credentials (RULES.md
+  # §12.1), runs Trivy over the Terraform, then iac-policy over the three plans
+  # (signer zone S1–S6, open ingress G1, public S3 G2). The checker's own
+  # tests run first, so the gate proves it still blocks bad input (§8.11).
+  # Second review: CODEOWNERS /infrastructure/terraform/ and /infrastructure/ci/.
   iac-scan:
     name: 'Gate 6 — IaC scan (05-lld §2.4.6)'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Terraform plan scan — NOT IMPLEMENTED, failing closed
-        run: |
-          echo "::error::TODO(P1.T3.S1, then wire here): gate 6 needs infrastructure/terraform/ to exist before it can scan anything. Required: a tfsec/Checkov-class scan of the Terraform PLAN for public-S3 and open-SG regressions, plus OPA/Conftest-class policy-as-code over the signer no-egress subnet rules (05-lld §2.4.6; charter §2.14; A.3 R2). The CODEOWNERS second-review half is already in force via .github/CODEOWNERS /infrastructure/terraform/. Failing closed until implemented."
-          exit 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Policy checker tests (§8.11 blocking proof)
+        run: node --test infrastructure/ci/iac-policy/check.test.mjs
+      - name: Terraform fmt, validate, plan → Trivy → iac-policy
+        run: infrastructure/ci/iac-policy/gate6.sh "$RUNNER_TEMP/gate6-plans"
 
   # ────────────── DESIGN II.6.3 — spec-first contract enforcement ──────────────
   api-contract:

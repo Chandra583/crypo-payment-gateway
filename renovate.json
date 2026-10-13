@@ -61,6 +61,14 @@
       "reviewersFromCodeOwners": true
     },
     {
+      "description": "Terraform CLI and provider pins are engines-class (§5; docs/DEPENDENCY_POLICY.md §1 lockfile rule): one deliberate, standalone PR each, never grouped or automerged, and every one re-runs gate 6.",
+      "matchManagers": ["terraform"],
+      "groupName": null,
+      "labels": ["engines", "standalone-pr-required", "iac"],
+      "automerge": false,
+      "reviewersFromCodeOwners": true
+    },
+    {
       "description": "Engines are deliberate, standalone PRs and never ride a feature change (§5).",
       "matchDepTypes": ["engines", "packageManager"],
       "groupName": null,

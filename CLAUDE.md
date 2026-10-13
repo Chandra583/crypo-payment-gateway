@@ -21,7 +21,7 @@ The definitive tree is **`docs/adr/0015-repo-layout-frontend-backend.md`**, whic
 - `frontend/{checkout,dashboard,admin}` — browser-facing Next.js apps
 - `backend/{api,watcher-evm,watcher-tron,confirmator,sweeper,payout,signer,webhook-dispatcher,billing,pricing}` — server-side NestJS deployables
 - `packages/{chain-adapter,ledger,shared,api-contract,auth,observability,config}` — shared libraries, never deployed alone
-- `infrastructure/ci/` — CI checkers; `terraform/` and `docker/` arrive with P1.T3
+- `infrastructure/{ci,terraform,docker}/` — CI checkers (incl. gate 6 `ci/iac-policy`); the AWS baseline skeleton (never applied by an agent); local compose with Postgres 16 + Redis 7 (P1.T3.S1)
 
 That is 20 workspaces: the 13 canonical services of charter §2.5 plus the 7 shared packages. **These are health-endpoint-only skeletons: they carry no domain logic yet.** Placement rule for new code: browser UI → `frontend/`; server process or server-owned data → `backend/`; imported by more than one workspace → `packages/`; provisions/builds/checks/deploys → `infrastructure/`. `backend/migrations/` arrives with P1.T5, `tests/` with its owning test tasks, `integrations/woocommerce` with P6.T6. `contracts/` is omitted by design (no MVP contracts — GD-12).
 
@@ -36,7 +36,7 @@ Node 22 LTS + pnpm via Corepack (`.nvmrc`, `package.json` `engines`/`packageMana
 - Per-workspace: `pnpm --filter @gateway/<name> run <script>`
 - Health check: every service serves `GET /v1/health` (the signer's frozen route, 02-lld §9.1)
 
-**CI status:** the two 02-bootstrap §35 baseline lanes (`lint-typecheck`, `tests`) are wired and real. Of the six security gates, **five are implemented and fail closed on real findings** (secret scan, dependency audit, SAST, bundle scan, headers/CSP). **Gate 6 (IaC scan) is a fail-closed placeholder** until P1.T3 lands `infrastructure/terraform/`, and the Spectral / OpenAPI breaking-change / changelog job is likewise a fail-closed placeholder until P1.T7 lands `openapi.yaml`. Both are in `ci-gates-complete`'s `needs`, so **`ci-gates-complete` is red until P1.T3 and P1.T7**. That red is by design; never soften a gate to go green (RULES.md §4.4, §8.1).
+**CI status:** the two 02-bootstrap §35 baseline lanes (`lint-typecheck`, `tests`) are wired and real. **All six security gates are implemented and fail closed on real findings** (secret scan, dependency audit, SAST, bundle scan, headers/CSP, and since P1.T3.S1 the IaC scan: credential-free Terraform plans → Trivy → the signer-zone policy in `infrastructure/ci/iac-policy`). The Spectral / OpenAPI breaking-change / changelog job is a fail-closed placeholder until P1.T7 lands `openapi.yaml`. It is in `ci-gates-complete`'s `needs`, so **`ci-gates-complete` is red until P1.T7**. That red is by design; never soften a gate to go green (RULES.md §4.4, §8.1).
 
 ## Agent-guidance files — this file is the only one
 
@@ -70,4 +70,4 @@ Graph usage policy, node contract, result states, and output standard: `docs/GRA
 
 ## Uncertainty — never assume silently (02-bootstrap §40)
 
-Hit an un-pinned question? Search `docs/DECISION_LOG.md` (the live GD register, GD-01…GD-59) first — it is almost certainly there with an owner, default, and needed-by date. Follow a pinned default; otherwise stop and escalate to the owner. New ambiguity = new GD row (+ ADR if architectural). `UNVERIFIABLE` is never recorded as done (PHASES.md §0). Blockers to keep surfacing: GD-56 (blocks mainnet alpha), GD-01 (blocks GA), GD-05/GD-10 (block Q1 exit).
+Hit an un-pinned question? Search `docs/DECISION_LOG.md` (the live GD register, GD-01…GD-63) first — it is almost certainly there with an owner, default, and needed-by date. Follow a pinned default; otherwise stop and escalate to the owner. New ambiguity = new GD row (+ ADR if architectural). `UNVERIFIABLE` is never recorded as done (PHASES.md §0). Blockers to keep surfacing: GD-56 (blocks mainnet alpha), GD-01 (blocks GA), GD-05/GD-10 (block Q1 exit).

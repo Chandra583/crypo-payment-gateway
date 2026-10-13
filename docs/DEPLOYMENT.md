@@ -42,5 +42,6 @@ Plus Spectral lint, OpenAPI breaking-change detection (additive-only in `/v1`), 
 ## Repo-operational notes
 
 - Phase-1 builds the Terraform env skeletons + module stubs and the OIDC pipeline lanes (P1.T3), and makes the six gates demonstrably fail on a deliberately-bad PR (P1 acceptance).
+- **Landed (P1.T3.S1, 2026-10-13):** the skeleton is `infrastructure/terraform/` (modules + `envs/{dev,sandbox,prod}`; never applied by an agent; see its README for what is deliberately absent), gate 6 is `infrastructure/ci/iac-policy/gate6.sh`, and local Postgres 16 + Redis 7 is `infrastructure/docker/compose.yaml`. Open: account, region and state backend (GD-63); sandbox as its own environment vs the test half of prod (GD-62).
 - The signer no-egress subnet is policy-as-code from day one (P1.T3.S1; NFR-11).
 - Open items: GD-48 (admin exposure), GD-50 (pager vendor), GD-52 (observability stack), GD-53 (multi-region posture — see `docs/DISASTER_RECOVERY.md`). Live register: `docs/DECISION_LOG.md`.

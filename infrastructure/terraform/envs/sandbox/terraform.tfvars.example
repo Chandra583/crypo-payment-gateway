@@ -1,0 +1,19 @@
+# Placeholders only (RULES.md §4.3). Copy to terraform.tfvars, which is
+# gitignored, and fill in real values once the AWS account, region and domain
+# are decided (docs/DECISION_LOG.md; GD-04 for the domain).
+# Gate 6 plans with this file exactly as it is, credential-free.
+
+region = "REPLACE_ME"
+azs    = ["REPLACE_ME-a", "REPLACE_ME-b"]
+
+placeholder_image = "REPLACE_ME"
+
+alb_certificate_arn              = "arn:aws:acm:REPLACE_ME:000000000000:certificate/REPLACE_ME"
+cloudfront_certificate_arn       = "arn:aws:acm:us-east-1:000000000000:certificate/REPLACE_ME"
+cloudfront_origin_prefix_list_id = "pl-REPLACE_ME"
+
+hostnames = {
+  checkout  = "pay.example.invalid"
+  dashboard = "app.example.invalid"
+  api       = "api.example.invalid"
+}

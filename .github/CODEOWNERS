@@ -38,6 +38,8 @@
 /.github/workflows/                 @Chandra583
 /.github/CODEOWNERS                 @Chandra583
 /infrastructure/terraform/          @Chandra583
+# Local compose: pinned images and the no-committed-password rule (P1.T3.S1).
+/infrastructure/docker/             @Chandra583
 # The gate implementations and their configs (operator ruling 2026-10-08, with
 # ADR-0015): the bundle-scan allowlist, headers-check, the layout check, and the
 # semgrep / gitleaks / Renovate configs all decide what CI lets through.

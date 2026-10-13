@@ -42,6 +42,23 @@ id = "gateway-raw-private-key-hex"
 description = "32-byte hex, the shape of a raw secp256k1 private key"
 regex = '''\b(?:0x)?[0-9a-fA-F]{64}\b'''
 
+# Content-addressed checksums are 64 hex characters by construction and are
+# public, not keys. Exactly two WHOLE-LINE shapes are exempt, and only from
+# this rule; every other rule, gitleaks' defaults included, still scans them:
+#   1. a .terraform.lock.hcl provider checksum line:   "zh:<64 hex>",
+#   2. an image pinned by digest, alone on its line:  image: name:tag@sha256:<64 hex>
+#      or NAME='name:tag@sha256:<64 hex>'
+# Lockfiles are required (docs/DEPENDENCY_POLICY.md §1); digest pins are the
+# supply-chain control for gate tooling. Operator-approved 2026-10-13
+# (P1.T3.S1). Widening these patterns is a reviewed gate change (RULES.md §4.4).
+[[rules.allowlists]]
+description = "Public content-addressed checksums: Terraform lockfile zh: lines, OCI image digest pins"
+regexTarget = "line"
+regexes = [
+  '''^[+]?\s*"zh:[0-9a-f]{64}",?\s*$''',
+  '''^[+]?\s*(?:image:\s*|[A-Z][A-Z0-9_]*=)'?[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}'?\s*$''',
+]
+
 # ─────────────────────────────────────────────────────────────────────────────
 # ALLOWLIST — three exact strings, and nothing else.
 #

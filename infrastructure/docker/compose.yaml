@@ -1,0 +1,45 @@
+# Local development only: Postgres 16 + Redis 7 (charter §2.4; P1.T3.S1).
+# Production runs RDS and ElastiCache from infrastructure/terraform; this file
+# is never a deployment artifact. Ports bind to 127.0.0.1 only.
+#
+#   cp infrastructure/docker/env.example infrastructure/docker/.env   # then edit it
+#   docker compose -f infrastructure/docker/compose.yaml up -d --wait
+#
+# Images are pinned by tag AND digest; bumps are deliberate PRs.
+name: gateway
+
+services:
+  postgres:
+    image: postgres:16.15@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_DB: gateway
+      # No password is committed (RULES.md §4.3, §11.1): set it in .env.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infrastructure/docker/.env (copy env.example)}
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U gateway -d gateway']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7.4.11@sha256:4fa24486b8bcca8eec45ee0eb166edc674795e53a2b53d1a9ef263eecebaac85
+    # Rebuildable projections and queues only (RULES.md §6.1), so nothing is
+    # persisted. noeviction: BullMQ must never lose queue keys under memory
+    # pressure (a BullMQ requirement, not a design-package pin).
+    command:
+      ['redis-server', '--maxmemory-policy', 'noeviction', '--save', '', '--appendonly', 'no']
+    ports:
+      - '127.0.0.1:6379:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:

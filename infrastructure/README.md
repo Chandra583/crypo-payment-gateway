@@ -7,8 +7,9 @@ How code is checked, built and deployed. Nothing here is product code, and nothi
 | [`ci/bundle-scan/`](ci/bundle-scan/README.md) | Gate 4 — post-build client-bundle secret/env scanner | Live |
 | [`ci/headers-check/`](ci/headers-check/README.md) | Gate 5 — security-header assertions on live responses | Live |
 | [`ci/layout-check/`](ci/layout-check/README.md) | Repo-layout check ([ADR-0015](../docs/adr/0015-repo-layout-frontend-backend.md)) | Live (lint lane) |
-| `terraform/` | IaC incl. signer-subnet policy-as-code (gate 6 scans it) | Arrives with P1.T3 |
-| `docker/` | Service images; local compose with Postgres 16 + Redis 7 | Arrives with P1.T3 |
+| [`ci/iac-policy/`](ci/iac-policy/README.md) | Gate 6 — Terraform plan scan: Trivy + signer-zone policy-as-code | Live |
+| [`terraform/`](terraform/README.md) | AWS baseline skeleton (dev/sandbox/prod); never applied by an agent | Skeleton (P1.T3.S1) |
+| [`docker/`](docker/README.md) | Local compose with Postgres 16 + Redis 7; service images later | Live (local only) |
 
 The workflow that runs these lives in `.github/workflows/ci.yml` (GitHub requires that location). Gate configs live at the repo root: `.semgrep.yml` (gate 3), `.gitleaks.toml` (gate 1), `renovate.json` (gate 2).
 
@@ -21,6 +22,8 @@ Anything that provisions, builds, checks or deploys. Product code goes in `front
 ```bash
 node --test infrastructure/ci/bundle-scan/scan.test.mjs
 node --test infrastructure/ci/headers-check/check.test.mjs
+node --test infrastructure/ci/iac-policy/check.test.mjs
+infrastructure/ci/iac-policy/gate6.sh                       # needs Docker
 pnpm run build && node infrastructure/ci/bundle-scan/scan.mjs frontend/checkout frontend/dashboard frontend/admin
 pnpm run build && node infrastructure/ci/headers-check/check.mjs
 ```
