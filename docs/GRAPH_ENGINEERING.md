@@ -73,6 +73,23 @@ Drift: the change→doc table of 03 §60 applies with our filenames (payment-sta
 
 Every major graph run produces the 11-field report: summary · work performed · files changed · decisions made (new GD rows cited) · tests executed · security checks · evidence (03 §55 classes, with refs) · failed checks · remaining uncertainty (⚠/GD items) · required human approval (named §53 gate) · final status (a §9 state). **Never "Done."** Same shape as the B.5 step-19 pre-commit self-check and the bootstrap report's per-phase sections.
 
+**Graph card (operator rule, 2026-10-13).** Before any work starts, every task posts a graph card to the operator, and the card is updated as nodes finish. The 11-field report above closes it. A simple-lane task still posts a one-line card ("Lane: simple — no graph", with the §57 reason).
+
+```text
+GRAPH CARD
+Task:         <PHASES id, or the operator's request>
+Lane:         simple | normal | high-risk               (§12)
+Graph(s):     <catalog number + docs/workflows file>   or "none — simple lane (§57)"
+Pattern:      <03 §56 pattern>
+Owner hat:    <A–E or QA>                                (docs/AGENT_ROLES.md)
+Nodes:        # · node · executed by (worker / independent verifier / refuter / built-in / human) · status
+Not spawned:  <lanes or nodes skipped, each with its reason>
+Human gates:  <CODEOWNERS, four-eyes, G1–G8, A.0-2>
+Exit:         <exit condition> → final state (a §9 state)
+```
+
+A skipped node is reported as skipped, with its reason; it is never dropped silently. A task whose verification nodes did not run is not PASS, even after it merges. Why the rule exists: P1.T3.S1 merged on 2026-10-13 without its node-9 built-in reviews, its node-12 independent verifier or the four-eyes check on signer rules, and nothing in the session showed that those nodes were missing.
+
 ## 12. Operating lanes (03 §76) and the final model (03 §78)
 
 - **Simple task:** built-ins only — edit → test → `/code-review`. No graph.
