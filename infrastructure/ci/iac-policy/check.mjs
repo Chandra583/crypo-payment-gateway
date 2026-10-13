@@ -300,7 +300,11 @@ export function checkPlan(model) {
   for (const route of ofType(model, 'aws_route')) {
     const tables = resolveAttr(model, route, ['route_table_id']);
     if (tables.unresolved.length > 0 || tables.resources.size === 0) {
-      fail('S2', route.address, 'route table cannot be resolved; cannot prove it is not the signer table');
+      fail(
+        'S2',
+        route.address,
+        'route table cannot be resolved; cannot prove it is not the signer table',
+      );
       continue;
     }
     for (const a of tables.resources.keys()) {
@@ -331,7 +335,11 @@ export function checkPlan(model) {
       const res = resolveAttr(model, r, path);
       if (res.unresolved.length > 0 || res.literal) {
         const why = res.literal ? 'is a hard-coded value' : 'cannot be resolved';
-        fail('S3', r.address, `${path.join('.')} ${why}; cannot prove it is outside the signer zone`);
+        fail(
+          'S3',
+          r.address,
+          `${path.join('.')} ${why}; cannot prove it is outside the signer zone`,
+        );
         continue;
       }
       const hits = [...res.resources.keys()].filter((a) => signerSubnets.has(a));
@@ -340,7 +348,11 @@ export function checkPlan(model) {
         signerEcsAddrs.has(r.address) ||
         (r.type === 'aws_vpc_endpoint' && r.values.vpc_endpoint_type === 'Interface');
       if (!allowed) {
-        fail('S3', r.address, `places a ${r.type} in the signer subnets; only the signer and interface endpoints belong there`);
+        fail(
+          'S3',
+          r.address,
+          `places a ${r.type} in the signer subnets; only the signer and interface endpoints belong there`,
+        );
       }
     }
   }
@@ -350,7 +362,11 @@ export function checkPlan(model) {
     const cfg = configOf(model, model.byAddress.get(address));
     for (const dir of ['ingress', 'egress']) {
       if (expressionAt(cfg, [dir]) !== undefined) {
-        fail('S4', address, `declares inline ${dir} rules; use aws_vpc_security_group_${dir}_rule resources`);
+        fail(
+          'S4',
+          address,
+          `declares inline ${dir} rules; use aws_vpc_security_group_${dir}_rule resources`,
+        );
       }
     }
   }
@@ -358,14 +374,22 @@ export function checkPlan(model) {
     const target = resolveAttr(model, rule, ['security_group_id']);
     const touches = [...target.resources.keys()].some((a) => signerSgs.has(a));
     if (target.unresolved.length > 0 || touches) {
-      fail('S4', rule.address, 'legacy aws_security_group_rule on (or possibly on) the signer group');
+      fail(
+        'S4',
+        rule.address,
+        'legacy aws_security_group_rule on (or possibly on) the signer group',
+      );
     }
   }
   for (const rule of model.resources.filter((r) => SG_RULE_TYPES.has(r.type))) {
     const ingress = rule.type === 'aws_vpc_security_group_ingress_rule';
     const target = resolveAttr(model, rule, ['security_group_id']);
     if (target.unresolved.length > 0 || target.resources.size === 0) {
-      fail('S4', rule.address, 'security_group_id cannot be resolved; cannot prove it is not the signer group');
+      fail(
+        'S4',
+        rule.address,
+        'security_group_id cannot be resolved; cannot prove it is not the signer group',
+      );
       continue;
     }
     const peer = resolveAttr(model, rule, ['referenced_security_group_id']);
@@ -379,15 +403,27 @@ export function checkPlan(model) {
       if (ingress || !toSigner) continue;
       const owners = [...target.resources.values()].map((r) => tag(r, 'Service'));
       if (!owners.every((s) => SIGNER_CALLERS.includes(s))) {
-        fail('S4', rule.address, `lets ${owners.join(', ') || 'an unnamed group'} reach the signer; only ${SIGNER_CALLERS.join(', ')} may`);
+        fail(
+          'S4',
+          rule.address,
+          `lets ${owners.join(', ') || 'an unnamed group'} reach the signer; only ${SIGNER_CALLERS.join(', ')} may`,
+        );
       }
       continue;
     }
 
     const v = rule.values;
     const cidrs = [v.cidr_ipv4, v.cidr_ipv6].filter(Boolean);
-    if (cidrs.length > 0 || expressionAt(configOf(model, rule), ['cidr_ipv4']) || expressionAt(configOf(model, rule), ['cidr_ipv6'])) {
-      fail('S4', rule.address, `CIDR rule on the signer group (${cidrs.join(', ') || 'computed CIDR'}); only group references are allowed`);
+    if (
+      cidrs.length > 0 ||
+      expressionAt(configOf(model, rule), ['cidr_ipv4']) ||
+      expressionAt(configOf(model, rule), ['cidr_ipv6'])
+    ) {
+      fail(
+        'S4',
+        rule.address,
+        `CIDR rule on the signer group (${cidrs.join(', ') || 'computed CIDR'}); only group references are allowed`,
+      );
       continue;
     }
     if (v.ip_protocol !== 'tcp' || v.from_port !== v.to_port) {
@@ -403,7 +439,11 @@ export function checkPlan(model) {
         sources[0].type === 'aws_security_group' &&
         SIGNER_CALLERS.includes(tag(sources[0], 'Service'));
       if (!ok) {
-        fail('S4', rule.address, `inbound to the signer from ${describe(peer)}; only the ${SIGNER_CALLERS.join(', ')} groups may call it`);
+        fail(
+          'S4',
+          rule.address,
+          `inbound to the signer from ${describe(peer)}; only the ${SIGNER_CALLERS.join(', ')} groups may call it`,
+        );
       }
       continue;
     }
@@ -425,13 +465,19 @@ export function checkPlan(model) {
       String(prefixEndpoints[0].values.service_name ?? '').endsWith('.s3') &&
       v.from_port === 443;
     if (peer.unresolved.length > 0 || !(toEndpoints || toPostgres || toS3Gateway)) {
-      fail('S4', rule.address, `outbound from the signer to ${describe(peer, prefix)}; allowed: endpoints group 443, Postgres 5432, S3 gateway endpoint 443`);
+      fail(
+        'S4',
+        rule.address,
+        `outbound from the signer to ${describe(peer, prefix)}; allowed: endpoints group 443, Postgres 5432, S3 gateway endpoint 443`,
+      );
     }
   }
 
   // S5 — KMS interface endpoint in the signer subnets.
   const kms = ofType(model, 'aws_vpc_endpoint').filter(
-    (r) => r.values.vpc_endpoint_type === 'Interface' && String(r.values.service_name ?? '').endsWith('.kms'),
+    (r) =>
+      r.values.vpc_endpoint_type === 'Interface' &&
+      String(r.values.service_name ?? '').endsWith('.kms'),
   );
   const goodKms = kms.filter((r) => {
     const subnets = resolveAttr(model, r, ['subnet_ids']);
@@ -444,7 +490,11 @@ export function checkPlan(model) {
     );
   });
   if (goodKms.length === 0) {
-    fail('S5', '(plan)', 'no KMS interface endpoint with private DNS inside the signer subnets (charter §2.14)');
+    fail(
+      'S5',
+      '(plan)',
+      'no KMS interface endpoint with private DNS inside the signer subnets (charter §2.14)',
+    );
   }
 
   // S6 — the signer's ECS service, and nothing else on the signer group.
@@ -457,10 +507,18 @@ export function checkPlan(model) {
     const sgs = resolveAttr(model, svc, [...nc, 'security_groups']);
     const subnetAddrs = [...subnets.resources.keys()];
     const sgAddrs = [...sgs.resources.keys()];
-    if (subnets.unresolved.length > 0 || subnetAddrs.length === 0 || !subnetAddrs.every((a) => signerSubnets.has(a))) {
+    if (
+      subnets.unresolved.length > 0 ||
+      subnetAddrs.length === 0 ||
+      !subnetAddrs.every((a) => signerSubnets.has(a))
+    ) {
       fail('S6', svc.address, 'signer service must run only in the signer subnets');
     }
-    if (sgs.unresolved.length > 0 || sgAddrs.length === 0 || !sgAddrs.every((a) => signerSgs.has(a))) {
+    if (
+      sgs.unresolved.length > 0 ||
+      sgAddrs.length === 0 ||
+      !sgAddrs.every((a) => signerSgs.has(a))
+    ) {
       fail('S6', svc.address, 'signer service must use only the signer security group');
     }
     if (svc.values.network_configuration?.[0]?.assign_public_ip !== false) {
@@ -472,11 +530,19 @@ export function checkPlan(model) {
     for (const path of attributePaths(configOf(model, r)?.expressions, SG_ATTRS)) {
       const res = resolveAttr(model, r, path);
       if (res.unresolved.length > 0 || res.literal) {
-        fail('S6', r.address, `${path.join('.')} cannot be traced to a group; cannot prove it is not the signer group`);
+        fail(
+          'S6',
+          r.address,
+          `${path.join('.')} cannot be traced to a group; cannot prove it is not the signer group`,
+        );
         continue;
       }
       if ([...res.resources.keys()].some((a) => signerSgs.has(a))) {
-        fail('S6', r.address, `${r.type} uses the signer security group; only the signer service may`);
+        fail(
+          'S6',
+          r.address,
+          `${r.type} uses the signer security group; only the signer service may`,
+        );
       }
     }
   }
@@ -513,7 +579,11 @@ export function checkPlan(model) {
       );
     });
     if (!guarded) {
-      fail('G2', bucket.address, 'S3 bucket without a full public-access block (all four flags true)');
+      fail(
+        'G2',
+        bucket.address,
+        'S3 bucket without a full public-access block (all four flags true)',
+      );
     }
   }
   for (const acl of ofType(model, 'aws_s3_bucket_acl')) {

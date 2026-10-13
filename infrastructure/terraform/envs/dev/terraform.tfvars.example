@@ -1,16 +1,19 @@
 # Placeholders only (RULES.md §4.3). Copy to terraform.tfvars, which is
 # gitignored, and fill in real values once the AWS account, region and domain
 # are decided (docs/DECISION_LOG.md; GD-04 for the domain).
-# Gate 6 plans with this file exactly as it is, credential-free.
+# Gate 6 plans with this file exactly as it is, credential-free. The ARNs and
+# prefix-list id below are shape-valid placeholders (account 000000000000,
+# all-zero ids) because the AWS provider validates ARN syntax at plan time;
+# they identify nothing real.
 
 region = "REPLACE_ME"
 azs    = ["REPLACE_ME-a", "REPLACE_ME-b"]
 
 placeholder_image = "REPLACE_ME"
 
-alb_certificate_arn              = "arn:aws:acm:REPLACE_ME:000000000000:certificate/REPLACE_ME"
-cloudfront_certificate_arn       = "arn:aws:acm:us-east-1:000000000000:certificate/REPLACE_ME"
-cloudfront_origin_prefix_list_id = "pl-REPLACE_ME"
+alb_certificate_arn              = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+cloudfront_certificate_arn       = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+cloudfront_origin_prefix_list_id = "pl-00000000"
 
 hostnames = {
   checkout  = "pay.example.invalid"
