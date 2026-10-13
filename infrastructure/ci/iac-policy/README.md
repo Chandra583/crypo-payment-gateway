@@ -9,15 +9,19 @@
 | Rule | Fails when |
 |---|---|
 | S1 | no subnet tagged `Zone = signer` exists, so the zone itself is missing |
-| S2 | an `aws_route` targets a signer route table, a signer route table declares inline routes, or a signer subnet has no explicit route-table association |
-| S3 | a signer subnet maps public IPs, or anything except the signer service and interface endpoints is placed in a signer subnet (hard-coded subnet IDs fail too) |
-| S4 | the signer group gets a CIDR rule, an inline rule or a legacy `aws_security_group_rule`; inbound from anything but the `api`, `sweeper`, `payout` groups; outbound to anything but the endpoints group (443), Postgres (5432) or the S3 gateway endpoint (443); or any other group gets an egress path to it |
+| S2 | an `aws_route` targets a signer route table; a signer route table declares inline routes or propagates VPN routes; anything else attaches to it (VPN route propagation, an endpoint association, a gateway endpoint other than S3); or a signer subnet has no explicit route-table association |
+| S3 | a signer subnet maps public IPs; anything except the signer service and the KMS, ECR api/dkr and Logs interface endpoints is placed in a signer subnet, through any placement attribute (`subnet_id(s)`, `subnets`, `vpc_zone_identifier`, …; hard-coded IDs fail too); or a placement block is missing from the plan's configuration, which is how a `dynamic` block appears |
+| S4 | the signer group gets a CIDR rule, an inline or `dynamic` rule, or a legacy `aws_security_group_rule` on it or pointing at it; inbound from anything but the `api`, `sweeper`, `payout` groups; outbound to anything but the endpoints group (443), Postgres (5432) or the S3 gateway endpoint (443); any other group gets an egress path to it, or an egress whose destination cannot be traced; two groups carry the same trusted tag (a look-alike `Service = api` or `Zone = endpoints`); or a trusted group is worn by the wrong kind of resource (caller groups: ECS services only; the endpoints group: the allowed interface endpoints only; Postgres: the database only) |
 | S5 | there is no KMS interface endpoint with private DNS inside the signer subnets |
-| S6 | the signer ECS service is missing or duplicated, leaves the signer subnets or group, or gets a public IP; or anything else uses the signer group |
-| G1 | any ingress rule is open to `0.0.0.0/0` or `::/0` |
+| S6 | the signer ECS service is missing or duplicated, leaves the signer subnets or group, or gets a public IP; anything else uses the signer group, by any attribute (`aws_network_interface_sg_attachment` included); or anything references a signer subnet, group, route table or task definition through an attribute the other rules do not cover (a catch-all: a second ECS service running the signer's task definition fails here) |
+| S7 | a resource that touches the signer zone has no instance in the plan, or its `count`/`for_each` depends on an input: gate 6 plans with `terraform.tfvars.example`, so real inputs would create something the gate never saw |
+| G1 | any ingress rule, including inline ingress on the VPC default group, is open to a large share of the internet: IPv4 `/0`…`/7` (so `0.0.0.0/1` + `128.0.0.0/1` fails too) or IPv6 `/0`…`/3` |
 | G2 | an S3 bucket lacks a public-access block with all four flags true, or has a public ACL |
+| G3 | a resource has provisioners (`local-exec` can call the AWS CLI), or is a CloudFormation stack, Cloud Control resource, Service Catalog product, SSM association or Lambda invocation: what they create is invisible to the plan |
 
-At plan time resource IDs are "known after apply", so links are traced through the plan's `configuration` references: `var.x` to the parent module's argument, `module.m.out` to the child's output, down to the resource. **A link it cannot trace is a violation** wherever a rule depends on it. That covers locals, data sources, root inputs and hard-coded IDs. It never passes what it could not see.
+At plan time resource IDs are "known after apply", so links are traced through the plan's `configuration` references: `var.x` to the parent module's argument, `module.m.out` to the child's output, `each.value` / `count.index` to the resource's `for_each` / `count` expression, down to the resource, which must be of the type the attribute names: a `route_table_id` read off a route-table association, or a `security_group_id` read off another rule, ends at the wrong type and cannot be traced. A key computed from `each`/`count` never narrows a reference to one instance. **A link it cannot trace is a violation** wherever a rule depends on it. That covers locals, data sources, root inputs, splats over a module, references that resolve to nothing, and hard-coded IDs. It never passes what it could not see.
+
+**Known limit.** When one resource block serves several ECS services through a map lookup (`var.groups[each.value]`, as `modules/ecs` does), the plan cannot say which instance gets which group. So a caller group (`api`) given to one extra service is not caught. The signer's mTLS caller check (02-lld §9) is the second layer. Trivy is a second opinion only: its 0.75.0 checks miss open ingress on separate rule resources, and it honours inline ignores. G1 and the signer rules here are the controls.
 
 ## Run it
 
@@ -32,8 +36,8 @@ node --test infrastructure/ci/iac-policy/check.test.mjs     # its own tests, no 
 
 `gate6.sh` runs four steps:
 1. `terraform fmt -check`.
-2. For dev, sandbox and prod: `init -lockfile=readonly`, `validate`, `plan`, `show -json`. These run on a scratch copy, with a run-time override (local backend, provider skip flags) and dummy AWS variables, so no cloud credential exists anywhere (RULES.md §12.1).
-3. Trivy `config` at HIGH and CRITICAL.
+2. For dev, sandbox and prod: `init -lockfile=readonly`, `validate`, `plan`, `show -json`. These run on a scratch copy, with a run-time override (local backend, provider skip flags) and dummy AWS variables, so no cloud credential exists anywhere (RULES.md §12.1). Local variable files (`terraform.tfvars(.json)`, `*.auto.tfvars(.json)`), local override files and state are deleted from the copy first, so the plan is always of what is committed.
+3. Trivy `config` at HIGH and CRITICAL, with no network (`--network none`, telemetry and version checks off): it uses the checks built into the pinned image. Terraform runs with `CHECKPOINT_DISABLE=1`; it needs the network only for `init` to fetch the pinned providers.
 4. `check.mjs` on the three plans.
 
 Terraform and Trivy run from images pinned by tag and digest.
@@ -41,6 +45,8 @@ Terraform and Trivy run from images pinned by tag and digest.
 ## Proven blocking (RULES.md §8.11)
 
 `check.test.mjs` builds a minimal plan in the real `terraform show -json` shape. For each rule it applies one bad change, then asserts that rule (and only it) fails. Examples: a route on the signer table, a CIDR on the signer group, a fourth caller, a KMS endpoint in the app tier, a public IP on the signer service, open ingress, an unguarded bucket. It also runs the CLI on good, bad, malformed and missing input. CI runs these tests inside gate 6 itself, before the real plans.
+
+The "bypasses found in the post-merge review" group holds one test per way the checker as first merged could be passed while opening the signer zone. Each was reproduced with a real plan by the P1.T3.S1 graph-27 review (2026-10-13): a `dynamic` egress block, `each.value` placement, a look-alike tag, a security-group attachment, VPN route propagation, a non-S3 gateway endpoint, a third-party PrivateLink endpoint, an autoscaling group, an untraceable egress, a `try()` key, the default group, a split `/1` range, a route or rule read off another resource (one hop), a rule with no instance under the example inputs, a second service running the signer's task definition, a provisioner, and a CloudFormation stack. The adversarial refuter's real mutated plans were re-run through the tightened checker: of its 31 bypasses, 29 now exit 1, one never produced a plan (a Cloud Control route; G3 now bans the type) and one is the known limit above. Every one of them passed the merged checker; every one is blocked now.
 
 ## Changing a rule
 

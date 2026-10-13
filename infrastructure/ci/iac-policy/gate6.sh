@@ -41,10 +41,17 @@ echo '── gate 6 · 1/4 terraform fmt -check'
 docker run --rm -v "$TF_SRC:/src:ro" -w /src "$TERRAFORM_IMAGE" fmt -check -recursive -diff ||
   fail 'terraform fmt -check found unformatted files'
 
-# Scratch copy: never touch the checkout, never pick up a local terraform.tfvars
-# (real values), state or provider cache.
+# Scratch copy: never touch the checkout, never pick up a local variables file
+# (real values), override file, state or provider cache. Terraform auto-loads
+# terraform.tfvars(.json), *.auto.tfvars(.json) and merges override.tf /
+# *_override.tf(.json), so a local one would make the plan differ from what is
+# committed.
 cp -R "$TF_SRC" "$WORK/terraform"
-find "$WORK/terraform" \( -name '.terraform' -o -name 'terraform.tfvars' -o -name '*.tfstate*' \) \
+find "$WORK/terraform" \( -name '.terraform' -o -name '*.tfstate*' \
+  -o -name 'terraform.tfvars' -o -name 'terraform.tfvars.json' \
+  -o -name '*.auto.tfvars' -o -name '*.auto.tfvars.json' \
+  -o -name 'override.tf' -o -name 'override.tf.json' \
+  -o -name '*_override.tf' -o -name '*_override.tf.json' \) \
   -prune -exec rm -rf {} +
 mkdir -p "$WORK/plugin-cache" "$WORK/home" "$WORK/trivy-cache"
 
@@ -58,6 +65,7 @@ tf() {
     -e HOME=/work/home \
     -e TF_IN_AUTOMATION=1 \
     -e TF_INPUT=0 \
+    -e CHECKPOINT_DISABLE=1 \
     -e TF_PLUGIN_CACHE_DIR=/work/plugin-cache \
     -e AWS_ACCESS_KEY_ID=plan \
     -e AWS_SECRET_ACCESS_KEY=only \
@@ -97,7 +105,10 @@ done
 echo '── gate 6 · 3/4 trivy config (HIGH, CRITICAL)'
 for env in "${ENVS[@]}"; do
   rm -f "$WORK/terraform/envs/$env/gate6_override.tf"
+  # No network: the scan uses the checks built into the pinned image, and
+  # sends nothing to Aqua (the A.0-2 record: "Network: none at scan time").
   docker run --rm \
+    --network none \
     -u "$(id -u):$(id -g)" \
     -e HOME=/cache \
     -v "$WORK/terraform:/src:ro" \
@@ -105,6 +116,8 @@ for env in "${ENVS[@]}"; do
     "$TRIVY_IMAGE" config \
     --cache-dir /cache \
     --skip-check-update \
+    --disable-telemetry \
+    --skip-version-check \
     --severity HIGH,CRITICAL \
     --exit-code 1 \
     --tf-vars "/src/envs/$env/terraform.tfvars.example" \

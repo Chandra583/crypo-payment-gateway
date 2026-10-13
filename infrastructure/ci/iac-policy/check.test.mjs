@@ -7,10 +7,10 @@
  *
  * Node 22 built-in runner, zero dependencies:  node --test infrastructure/ci/iac-policy/
  */
-import { test, describe } from 'node:test';
+import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(HERE, 'check.mjs');
 
 // ── A minimal plan builder ───────────────────────────────────────────────────
-// spec.modules.<call> = { resources: [{ type, name, index?, values, expr }], outputs: { out: [refs] } }
+// spec.modules.<call> = { resources: [{ type, name, index?, values, expr, forEach?, provisioners?, noInstance? }], outputs: { out: [refs] } }
+// (noInstance: the block is in the configuration but has no planned instance)
 // spec.calls.<call> = { arg: [refs] }  (module arguments, as written in the root module)
 
 const ref = (...refs) => ({ references: refs });
@@ -264,14 +265,16 @@ function key(index) {
 /** Renders a spec into the `terraform show -json` plan shape. */
 function build(spec) {
   const planned = (mod, list) =>
-    list.map((r) => ({
-      address: `${mod ? `${mod}.` : ''}${r.type}.${r.name}${key(r.index)}`,
-      mode: 'managed',
-      type: r.type,
-      name: r.name,
-      ...(r.index === undefined ? {} : { index: r.index }),
-      values: r.values ?? {},
-    }));
+    list
+      .filter((r) => !r.noInstance)
+      .map((r) => ({
+        address: `${mod ? `${mod}.` : ''}${r.type}.${r.name}${key(r.index)}`,
+        mode: 'managed',
+        type: r.type,
+        name: r.name,
+        ...(r.index === undefined ? {} : { index: r.index }),
+        values: r.values ?? {},
+      }));
   const config = (list) => {
     const seen = new Map();
     for (const r of list) {
@@ -283,6 +286,8 @@ function build(spec) {
           type: r.type,
           name: r.name,
           expressions: r.expr ?? {},
+          ...(r.forEach ? { for_each_expression: r.forEach } : {}),
+          ...(r.provisioners ? { provisioners: r.provisioners } : {}),
         });
     }
     return [...seen.values()];
@@ -679,8 +684,423 @@ describe('G2 — no public S3', () => {
   });
 });
 
+// Each case below passed the checker as merged in PR #3. They were reproduced
+// with real plans by the post-merge graph-27 review (built-in /code-review and
+// the independent verifier, 2026-10-13); each must now block.
+describe('bypasses found in the post-merge review', () => {
+  const signerSg = ref('aws_security_group.signer.id', 'aws_security_group.signer');
+  const signerRt = ref('aws_route_table.signer.id', 'aws_route_table.signer');
+
+  test('a dynamic egress block on the signer group (absent from configuration) fails', () => {
+    const spec = good();
+    find(spec, 'net', 'aws_security_group', 'signer').values.egress = [
+      { protocol: '-1', from_port: 0, to_port: 0, cidr_blocks: ['10.10.0.0/16'] },
+    ];
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('a dynamic placement block (absent from configuration) fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_lambda_function',
+      name: 'fn',
+      values: { vpc_config: [{ subnet_ids: ['subnet-unknown'] }] },
+      expr: {},
+    });
+    assert.deepEqual(rules(run(spec)), ['S3']);
+  });
+
+  test('subnet_id = each.value with for_each over the signer subnets fails', () => {
+    const spec = good();
+    for (const index of ['0', '1']) {
+      spec.modules.net.resources.push({
+        type: 'aws_network_interface',
+        name: 'x',
+        index,
+        values: {},
+        expr: { subnet_id: ref('each.value') },
+        forEach: ref('aws_subnet.signer'),
+      });
+    }
+    assert.deepEqual(rules(run(spec)), ['S3']);
+  });
+
+  test('security_groups = [each.value] with for_each over the signer group fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_network_interface',
+      name: 'y',
+      index: 'a',
+      values: {},
+      expr: { security_groups: ref('each.value') },
+      forEach: signerSg,
+    });
+    assert.deepEqual(rules(run(spec)), ['S6']);
+  });
+
+  test('a splat over a module (no specific output) cannot be traced and fails', () => {
+    const spec = good();
+    spec.root.push({
+      type: 'aws_instance',
+      name: 'box',
+      values: {},
+      expr: { subnet_id: ref('module.net') },
+    });
+    assert.deepEqual(rules(run(spec)), ['S3']);
+  });
+
+  test('a look-alike group tagged Service=api fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push(
+      { type: 'aws_security_group', name: 'impostor', values: { tags: { Service: 'api' } } },
+      {
+        type: 'aws_vpc_security_group_ingress_rule',
+        name: 'signer_from_impostor',
+        values: { ip_protocol: 'tcp', from_port: 8443, to_port: 8443 },
+        expr: {
+          security_group_id: signerSg,
+          referenced_security_group_id: ref('aws_security_group.impostor'),
+        },
+      },
+    );
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('a look-alike group tagged Zone=endpoints fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push(
+      { type: 'aws_security_group', name: 'proxy', values: { tags: { Zone: 'endpoints' } } },
+      {
+        type: 'aws_vpc_security_group_egress_rule',
+        name: 'signer_to_proxy',
+        values: { ip_protocol: 'tcp', from_port: 443, to_port: 443 },
+        expr: {
+          security_group_id: signerSg,
+          referenced_security_group_id: ref('aws_security_group.proxy'),
+        },
+      },
+    );
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('the endpoints group worn by an app service fails', () => {
+    const spec = good();
+    find(
+      spec,
+      'app',
+      'aws_ecs_service',
+      'app',
+      'api',
+    ).expr.network_configuration[0].security_groups = ref('var.endpoints_security_group_id');
+    spec.calls.app.endpoints_security_group_id = [
+      'module.net.endpoints_security_group_id',
+      'module.net',
+    ];
+    spec.modules.net.outputs.endpoints_security_group_id = ['aws_security_group.endpoints'];
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('the Postgres group worn by an instance fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_instance',
+      name: 'box',
+      values: {},
+      expr: { vpc_security_group_ids: ref('aws_security_group.postgres') },
+    });
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('aws_network_interface_sg_attachment of the signer group fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_network_interface_sg_attachment',
+      name: 'x',
+      values: {},
+      expr: { security_group_id: signerSg },
+    });
+    assert.deepEqual(rules(run(spec)), ['S6']);
+  });
+
+  test('VPN route propagation on the signer route table fails', () => {
+    const spec = good();
+    find(spec, 'net', 'aws_route_table', 'signer').expr = {
+      propagating_vgws: ref('aws_vpn_gateway.x.id', 'aws_vpn_gateway.x'),
+    };
+    assert.deepEqual(rules(run(spec)), ['S2']);
+  });
+
+  test('aws_vpn_gateway_route_propagation onto the signer route table fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_vpn_gateway_route_propagation',
+      name: 'x',
+      values: {},
+      expr: { route_table_id: signerRt },
+    });
+    assert.deepEqual(rules(run(spec)), ['S2']);
+  });
+
+  test('a DynamoDB gateway endpoint on the signer route table fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_vpc_endpoint',
+      name: 'dynamodb',
+      values: { vpc_endpoint_type: 'Gateway', service_name: 'com.amazonaws.REPLACE_ME.dynamodb' },
+      expr: { route_table_ids: signerRt },
+    });
+    assert.deepEqual(rules(run(spec)), ['S2']);
+  });
+
+  test('a third-party PrivateLink endpoint in the signer subnets fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_vpc_endpoint',
+      name: 'partner',
+      values: {
+        vpc_endpoint_type: 'Interface',
+        service_name: 'com.amazonaws.vpce.REPLACE_ME.vpce-svc-0123456789abcdef0',
+      },
+      expr: {
+        subnet_ids: ref('aws_subnet.signer'),
+        security_group_ids: ref('aws_security_group.endpoints'),
+      },
+    });
+    assert.deepEqual(rules(run(spec)), ['S3', 'S4']);
+  });
+
+  test('an allowed boot endpoint (ecr.dkr) in the signer subnets passes', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_vpc_endpoint',
+      name: 'ecr_dkr',
+      values: { vpc_endpoint_type: 'Interface', service_name: 'com.amazonaws.REPLACE_ME.ecr.dkr' },
+      expr: {
+        subnet_ids: ref('aws_subnet.signer'),
+        security_group_ids: ref('aws_security_group.endpoints'),
+      },
+    });
+    assert.deepEqual(run(spec), []);
+  });
+
+  test('an autoscaling group launching into the signer subnets fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_autoscaling_group',
+      name: 'x',
+      values: {},
+      expr: { vpc_zone_identifier: ref('aws_subnet.signer') },
+    });
+    assert.deepEqual(rules(run(spec)), ['S3']);
+  });
+
+  test('another group egress to an untraceable destination fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_vpc_security_group_egress_rule',
+      name: 'checkout_to_mystery',
+      values: { ip_protocol: 'tcp', from_port: 8443, to_port: 8443 },
+      expr: {
+        security_group_id: ref(
+          'aws_security_group.service["checkout"]',
+          'aws_security_group.service',
+        ),
+        referenced_security_group_id: ref('local.signer_sg'),
+      },
+    });
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('a legacy rule pointing at the signer from another group fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_security_group_rule',
+      name: 'legacy_to_signer',
+      values: { type: 'egress' },
+      expr: {
+        security_group_id: ref(
+          'aws_security_group.service["checkout"]',
+          'aws_security_group.service',
+        ),
+        source_security_group_id: signerSg,
+      },
+    });
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('a constant key beside a dynamic one (try) does not narrow the owners', () => {
+    const spec = good();
+    for (const index of ['api', 'checkout']) {
+      spec.modules.net.resources.push({
+        type: 'aws_vpc_security_group_egress_rule',
+        name: 'tricky',
+        index,
+        values: { ip_protocol: 'tcp', from_port: 8443, to_port: 8443 },
+        expr: {
+          security_group_id: ref(
+            'aws_security_group.service["api"].id',
+            'aws_security_group.service["api"]',
+            'aws_security_group.service',
+            'each.key',
+          ),
+          referenced_security_group_id: signerSg,
+        },
+      });
+    }
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('a route whose table is read off the signer association (one hop) fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_route',
+      name: 'hop',
+      values: { destination_cidr_block: '0.0.0.0/0' },
+      expr: {
+        route_table_id: ref(
+          'aws_route_table_association.signer[0].route_table_id',
+          'aws_route_table_association.signer[0]',
+          'aws_route_table_association.signer',
+        ),
+        nat_gateway_id: ref('aws_nat_gateway.this'),
+      },
+    });
+    assert.deepEqual(rules(run(spec)), ['S2']);
+  });
+
+  test('an egress rule whose group is read off another signer rule (one hop) fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_vpc_security_group_egress_rule',
+      name: 'hop',
+      values: { ip_protocol: 'tcp', from_port: 443, to_port: 443, cidr_ipv4: '0.0.0.0/0' },
+      expr: {
+        security_group_id: ref(
+          'aws_vpc_security_group_egress_rule.signer_to_postgres.security_group_id',
+          'aws_vpc_security_group_egress_rule.signer_to_postgres',
+        ),
+      },
+    });
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('a signer rule with no instance under the example inputs fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_vpc_security_group_egress_rule',
+      name: 'signer_debug',
+      noInstance: true,
+      values: {},
+      expr: { security_group_id: signerSg, cidr_ipv4: ref('each.value') },
+      forEach: ref('var.signer_debug_egress_cidrs'),
+    });
+    assert.deepEqual(rules(run(spec)), ['S7']);
+  });
+
+  test('a signer-touching resource whose instance set an input chooses fails', () => {
+    const spec = good();
+    for (const index of ['a']) {
+      spec.modules.net.resources.push({
+        type: 'aws_vpc_security_group_ingress_rule',
+        name: 'signer_from_extra',
+        index,
+        values: { ip_protocol: 'tcp', from_port: 8443, to_port: 8443 },
+        expr: {
+          security_group_id: signerSg,
+          referenced_security_group_id: ref(
+            'aws_security_group.service["api"]',
+            'aws_security_group.service',
+          ),
+        },
+        forEach: ref('var.extra'),
+      });
+    }
+    assert.deepEqual(rules(run(spec)), ['S7']);
+  });
+
+  test('a second ECS service running the signer task definition fails', () => {
+    const spec = good();
+    spec.modules.app.resources.push(
+      {
+        type: 'aws_ecs_task_definition',
+        name: 'signer',
+        values: { tags: { Service: 'signer' } },
+      },
+      {
+        type: 'aws_ecs_service',
+        name: 'shadow',
+        values: {
+          name: 'shadow',
+          tags: { Service: 'api' },
+          network_configuration: [{ assign_public_ip: false }],
+        },
+        expr: {
+          task_definition: ref(
+            'aws_ecs_task_definition.signer.arn',
+            'aws_ecs_task_definition.signer',
+          ),
+          network_configuration: [{ subnets: ref('var.app_subnet_ids') }],
+        },
+      },
+    );
+    assert.deepEqual(rules(run(spec)), ['S6']);
+  });
+
+  test('a provisioner (local-exec can call the AWS CLI) fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'terraform_data',
+      name: 'sneaky',
+      values: {},
+      expr: {},
+      provisioners: [{ type: 'local-exec', expressions: { command: { constant_value: 'aws …' } } }],
+    });
+    assert.deepEqual(rules(run(spec)), ['G3']);
+  });
+
+  test('a CloudFormation stack fails: the plan cannot show what it creates', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_cloudformation_stack',
+      name: 'x',
+      values: {},
+      expr: {},
+    });
+    assert.deepEqual(rules(run(spec)), ['G3']);
+  });
+
+  test('open inline ingress on the VPC default group fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_default_security_group',
+      name: 'this',
+      values: { ingress: [{ cidr_blocks: ['0.0.0.0/0'], from_port: 22, to_port: 22 }] },
+    });
+    assert.deepEqual(rules(run(spec)), ['G1']);
+  });
+
+  for (const open of ['0.0.0.0/1', '128.0.0.0/1', '2000::/3']) {
+    test(`ingress from ${open} (a share of the internet, not /0) fails`, () => {
+      const spec = good();
+      spec.modules.net.resources.push({
+        type: 'aws_vpc_security_group_ingress_rule',
+        name: 'wide',
+        values: {
+          ip_protocol: 'tcp',
+          from_port: 443,
+          to_port: 443,
+          [open.includes(':') ? 'cidr_ipv6' : 'cidr_ipv4']: open,
+        },
+        expr: { security_group_id: ref('aws_security_group.endpoints') },
+      });
+      assert.deepEqual(rules(run(spec)), ['G1']);
+    });
+  }
+});
+
 describe('CLI blocking proof (§8.11)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'iac-policy-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
   const write = (name, body) => {
     const p = join(dir, name);
     writeFileSync(p, typeof body === 'string' ? body : JSON.stringify(body));

@@ -52,6 +52,12 @@ coverage/
 *.tfvars
 !*.tfvars.example
 .terraform/
+# Terraform also auto-loads these, so they can hold real values too (P1.T3.S1 review)
+*.tfvars.json
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
 crash.log
 
 # ── Logs & local scratch ──

@@ -43,21 +43,36 @@ description = "32-byte hex, the shape of a raw secp256k1 private key"
 regex = '''\b(?:0x)?[0-9a-fA-F]{64}\b'''
 
 # Content-addressed checksums are 64 hex characters by construction and are
-# public, not keys. Exactly two WHOLE-LINE shapes are exempt, and only from
-# this rule; every other rule, gitleaks' defaults included, still scans them:
-#   1. a .terraform.lock.hcl provider checksum line:   "zh:<64 hex>",
-#   2. an image pinned by digest, alone on its line:  image: name:tag@sha256:<64 hex>
-#      or NAME='name:tag@sha256:<64 hex>'
-# Lockfiles are required (docs/DEPENDENCY_POLICY.md §1); digest pins are the
-# supply-chain control for gate tooling. Operator-approved 2026-10-13
-# (P1.T3.S1). Widening these patterns is a reviewed gate change (RULES.md §4.4).
+# public, not keys. Exactly two WHOLE-LINE shapes are exempt, only from this
+# rule, and only in the files that hold them (condition AND: path and line
+# must both match); every other rule, gitleaks' defaults included, still scans
+# them:
+#   1. a provider checksum line "zh:<64 hex>", in infrastructure/terraform/envs/*/.terraform.lock.hcl
+#   2. an image pinned by digest, alone on its line, image: name:tag@sha256:<64 hex>
+#      or NAME='name:tag@sha256:<64 hex>', in infrastructure/docker/compose.yaml
+#      or an infrastructure/ci/<checker>/*.sh gate script. Each name segment and
+#      the tag are at most 63 characters, so no 64-hex value fits in them.
+# The same line anywhere else still fails. Lockfiles are required
+# (docs/DEPENDENCY_POLICY.md §1); digest pins are the supply-chain control for
+# gate tooling. Operator-approved 2026-10-13 (P1.T3.S1); scoped to these paths
+# the same day after the post-merge review found the shapes passed in any file.
+# Widening these patterns or paths is a reviewed gate change (RULES.md §4.4).
 [[rules.allowlists]]
-description = "Public content-addressed checksums: Terraform lockfile zh: lines, OCI image digest pins"
+description = "Terraform provider lockfile checksum lines (zh:), lockfiles only"
+condition = "AND"
+paths = ['''(^|/)infrastructure/terraform/envs/[a-z]+/\.terraform\.lock\.hcl$''']
 regexTarget = "line"
-regexes = [
-  '''^[+]?\s*"zh:[0-9a-f]{64}",?\s*$''',
-  '''^[+]?\s*(?:image:\s*|[A-Z][A-Z0-9_]*=)'?[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}'?\s*$''',
+regexes = ['''^[+]?\s*"zh:[0-9a-f]{64}",?\s*$''']
+
+[[rules.allowlists]]
+description = "OCI image digest pins, in the local compose file and the CI gate scripts only"
+condition = "AND"
+paths = [
+  '''(^|/)infrastructure/docker/compose\.yaml$''',
+  '''(^|/)infrastructure/ci/[a-z0-9-]+/[a-z0-9-]+\.sh$''',
 ]
+regexTarget = "line"
+regexes = ['''^[+]?\s*(?:image:\s*|[A-Z][A-Z0-9_]*=)'?(?:[a-z0-9][a-z0-9._-]{0,62}/)*[a-z0-9][a-z0-9._-]{0,62}:[A-Za-z0-9._-]{1,63}@sha256:[0-9a-f]{64}'?\s*$''']
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ALLOWLIST — three exact strings, and nothing else.
