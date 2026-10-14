@@ -119,7 +119,7 @@ These are **Phase-1+ package or procurement dependencies** of the product itself
 | viem | runtime SDK | P1/P2 (chain-adapter) | charter §2.4 |
 | TronWeb v6 | runtime SDK | P2 (watcher-tron) / P3 (energy) | charter §2.4; A.2-C2 |
 | TronGrid / TronStack API keys | RPC vendor keys (Nile dev keys first) | P1.T9 procurement (O1/GD-05) | charter §2.4 two-vendor rule |
-| node-pg-migrate | devDependency + CI | P1.T5 (migrations 001–004) | 04-lld §7.4; DESIGN II.4.9 |
+| node-pg-migrate + pg | runtime dependencies of `@gateway/migrations` + CI job `migrations` | **P1.T5 — landed 2026-10-14** | 04-lld §7.4 names node-pg-migrate ("chosen"); DESIGN II.4.9. **node-pg-migrate 9.0.0** and **pg 8.23.1**, exact pins (+ `@types/pg` 8.23.1, dev). Programmatic runner only (`backend/migrations/src/runner.ts`); the package's own CLI is not used. The DB gate runs the compose `postgres:16.15` image by digest. A.0-2 record: §4.4 |
 | OpenAPI toolchain (Spectral, oasdiff, codegen; Postman later) | CI-blocking images + one devDependency | **P1.T7.S1 — landed 2026-10-13** | DESIGN II.2.1/II.6.3; DoD 16. **Spectral 6.17.0** and **oasdiff v1.33.0** run as `stoplight/spectral` and `tufin/oasdiff` images pinned by tag + digest (`infrastructure/ci/api-contract/gate.sh`); **openapi-typescript 7.13.0** (exact pin) generates the committed types; **ajv 8.20.0 + ajv-formats 3.0.1 + yaml 2.9.1** (exact pins, test-only) drive the golden-pair contract tests. Choice record: §4.2 last row. Postman collection: deferred to the docs-site task |
 | CI security-gate set (gitleaks, semgrep, pnpm audit, Renovate) + **two custom scanners (we write them)** | CI-blocking | **P1.T4 — landed 2026-10-08** | 05-lld §2.4; DoD 16. Specific choices + verification status in §4.2 |
 | Terraform + IaC scan | infra + CI-blocking | **P1.T3.S1 — landed 2026-10-13** | charter §2.14; 05-lld §2.4 gate 6. Terraform **1.16.5** and the AWS provider **6.68.0**, both exact pins, with checksums in each `envs/*/.terraform.lock.hcl`. Trivy **0.75.0**. Terraform and Trivy run as `hashicorp/terraform` and `aquasec/trivy` images pinned by tag + digest (`infrastructure/ci/iac-policy/gate6.sh`). Choice and A.0-2 record: §4.2–§4.3 |
@@ -164,6 +164,24 @@ CI tools are normally governed by `docs/DEPENDENCY_POLICY.md` rather than the A.
 | 7 Sensitive data | None: placeholders only (`terraform.tfvars.example`) | None: placeholders and dummy credentials; plan JSON stays in the runner's temp dir | Your local `.env` password, never committed |
 | 8 File writes | Its cache dir only | The scratch copy and the plan JSON output dir | Its volume |
 | 9 Record | This table, plus §4 and §4.2 | This table, plus §4 | §4 |
+
+### 4.4 Migration tooling — A.0-2 record (P1.T5, 2026-10-14)
+
+Product dependencies are governed by `docs/DEPENDENCY_POLICY.md` (§4.1), but these two apply schema changes to the system of record, so the gate is recorded as for gate 6. Points 1, 2 and 9 are agent-run (graph 20). **Points 3–8 are human-paired (01-stack open item 3): the evidence below is prepared for the operator's sign-off, not a closed gate.**
+
+| Point | node-pg-migrate 9.0.0 | pg 8.23.1 (+ `@types/pg` 8.23.1) |
+|---|---|---|
+| 1 Source | MIT, `salsita/node-pg-migrate`; 9.0.0 published 2026-07-17 with npm provenance attestations | MIT, `brianc/node-postgres`; 8.23.1 published 2026-09-30 |
+| 2 Reputation | Named by the design (04-lld §7.4 "chosen"); ESM-only, Node ≥ 20.11 | The canonical Node driver and node-pg-migrate's peer (`pg <9`); `pg-native` is an optional peer and is not installed |
+| 3 Permissions | Runs as the invoking user with whatever the database URL grants. Agents never hold a shared-environment URL (RULES.md §12.6) | Same connection |
+| 4 Network | Only the Postgres URL it is given; no telemetry, no HTTP (the bundle has no `fetch`/`http` use) | Only the Postgres URL |
+| 5 Filesystem | Reads `backend/migrations/sql/` (the `dir` pinned in `runner.ts`) | None |
+| 6 Shell | None: no `child_process` in the package; its CLI (`yargs`) is not used | None |
+| 7 Sensitive data | The database URL, read from `MIGRATIONS_DATABASE_URL` and never printed. The DB gate uses a fresh random password per run in a throwaway container | Same |
+| 8 File writes | None on disk. In the database: the schema and the `pgmigrations` bookkeeping table | None |
+| 9 Record | This table, §4, `backend/migrations/README.md` | Same |
+
+Install surface: the lockfile gains 34 packages, all transitive dependencies of these two (glob, jiti and the yargs set for node-pg-migrate; `pg-*`, `postgres-*`, `pgpass`, `split2`, `xtend` for pg). None has an install, preinstall or postinstall script (two have `prepare`, which does not run on registry installs). `pnpm audit --audit-level high`: no known vulnerabilities (2026-10-14). The other lockfile changes re-key existing eslint/vite/vitest entries because `jiti` is now resolvable as their optional peer; no version changes.
 
 ### 4.1 P1.T1 toolchain decisions (the rows above that the design does NOT pin)
 

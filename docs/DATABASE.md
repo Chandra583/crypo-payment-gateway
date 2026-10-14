@@ -19,8 +19,8 @@ PostgreSQL 16 is the only durable truth; Redis is always a rebuildable projectio
 | Identity & access | `merchants`, `users`, `merchant_members`, `sessions`, `totp_credentials`, `recovery_codes`, `audit_log` |
 | Integration | `apps`, `api_keys`, `webhook_endpoints`, `webhook_outbox`, `webhook_deliveries`, `events` |
 | Catalog | `chains`, `assets`, `payment_methods` |
-| Money-in | `payments`, `payment_links`, `invoices`, `invoice_line_items`, `deposit_addresses`, `chain_txs`, `sweeps` |
-| Money-out (phase-2) | `payouts`, `payout_batches`, `payout_batch_items`, `payout_destinations` |
+| Money-in | `payments`, `payment_links`, `invoices`, `invoice_line_items`, `deposit_addresses`, `chain_txs`, `sweeps`, `payout_destinations` (moved here from money-out 2026-10-05: every sweep FKs it, 04-lld §0) |
+| Money-out (phase-2) | `payouts`, `payout_batches`, `payout_batch_items` |
 | Treasury | `gas_wallets`, `gas_topups`, `energy_operations` |
 | Billing | `plans`, `subscriptions`, `usage_rollups`, `fee_invoices`, `fee_invoice_items`, `credits`, `ledger_accounts`, `ledger_entries` |
 | Compliance | `kyb_records`, `screening_results` (phase-2 hook) |
@@ -45,7 +45,7 @@ Addendum (full DDL in 04 §2.8–§2.12): `chain_cursors`, `chain_recent_blocks`
 - `api_keys`: `secret_enc` + `dek_id` envelope encryption — **not a hash** (CR-03; HMAC verification needs the raw secret).
 - Concurrency: advisory locks / `FOR UPDATE SKIP LOCKED` exactly where 02/04 specify (outbox claims, terminal row locks).
 
-Partitioned tables: `chain_txs`, `webhook_deliveries`, `audit_log` (monthly). Partition pre-creation is a scheduled job with a missing-future-partition alarm — **not** a migration (04-lld §7.4).
+Partitioned tables: `chain_txs`, `webhook_deliveries`, `audit_log` (monthly). Partition pre-creation is a scheduled job with a missing-future-partition alarm — **not** a migration (04-lld §7.4). The migrations create only the initial window (current UTC month + 3, since a partitioned table with no partitions accepts no rows) and the owner-only `ensure_monthly_partitions()` that job will call; there is no DEFAULT partition, so a row past the window fails loudly. The job and its role are GD-67.
 
 ## PII, retention, backups (pointers)
 
@@ -55,8 +55,10 @@ Application-layer envelope encryption (AES-256-GCM, per-tenant DEKs under KMS; c
 
 node-pg-migrate, raw SQL (partitions, constraint triggers, REVOKEs are beyond ORM DSLs); forward-only in shared environments; **expand → migrate → contract** for zero downtime; state-CHECK changes always expand-first (`NOT VALID` → `VALIDATE`) (04-lld §7.4; DESIGN II.4.9). Repo rule: every migration gets CODEOWNERS human review (02-bootstrap §34); Phase-1 migration order (001 catalog/identity → 002 money-in → 003 ledger → 004 events/outbox) per `PHASES.md` P1.T5.
 
+**As built (P1.T5, 2026-10-14):** `backend/migrations/` creates 28 tables, the full FK closure of the money-in core, with the 04-lld DDL verbatim except three listed deviations (explicit `ON DELETE RESTRICT`; the shared ULID CHECK pattern; the `payments`↔`deposit_addresses` FK added after both exist). One NOLOGIN `app_rw` role with per-table grant classes; every function pins `search_path` (GD-68, ruled). The specs that hold this, the DB gate and the grant table: `backend/migrations/README.md`, `infrastructure/ci/migrations/README.md`. Design gaps the schema exposes: GD-67…GD-75 in `docs/DECISION_LOG.md`.
+
 ## Repo-operational notes
 
-- `backend/migrations/` lands in Phase 1 (P1.T5; location per ADR-0015); registry names are transcribed from 04-lld §2 — do not re-derive columns from this summary.
+- `backend/migrations/` landed in Phase 1 (P1.T5; location per ADR-0015); the DDL is transcribed from 04-lld §2 and a spec re-reads 04-lld to keep it so — do not re-derive columns from this summary.
 - The one vocabulary source for enums/prefixes in code is `packages/shared` (P1.T2), generated from charter §2.7 + DESIGN IV.3 — DB CHECKs and TS enums must agree byte-for-byte.
 - Open data items: GD-02 (retention minima), GD-31/32/33/34/35/36 (billing/data knobs), GD-53 (cross-region DR). Live register: `docs/DECISION_LOG.md`.
