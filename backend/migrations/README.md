@@ -12,8 +12,9 @@ The database schema: node-pg-migrate over raw SQL (04-lld §7.4), forward-only i
 | `sql/002_money_in_core.sql` | payment_links, invoices, payout_destinations (§2.9); gas_wallets, gas_topups, energy_operations (§2.10); payments, deposit_addresses, sweeps, chain_txs (§2.3); chain_cursors (§2.11) |
 | `sql/003_ledger.sql` | ledger_accounts, ledger_entries (§2.7) with the §3.4 balanced-group trigger |
 | `sql/004_events_outbox.sql` | events (§2.4); webhook_endpoints, webhook_deliveries (§2.10); webhook_outbox (§2.5, frozen); idempotency_keys (§2.11) |
+| `sql/005_ledger_hardening.sql` | P1.T6, expand-only (operator ruling 2026-10-14, GD-75 iii and v): a reversal-once unique index, an `event_type` CHECK against `LEDGER_EVENT_TYPES` (added `NOT VALID`, then validated), and the `ledger_entries_leg_matches_account` trigger tying a leg's amount form, asset and chain to its account. It may act only on `ledger_entries` (`ALTERS` in `src/check/manifest.ts`) |
 
-These 28 tables close every foreign key of the money-in core (operator decision 2026-10-14). The other 25 registry tables arrive with the phases that need them (PHASES P1.T5.S3).
+001–004's 28 tables close every foreign key of the money-in core (operator decision 2026-10-14). The other 25 registry tables arrive with the phases that need them (PHASES P1.T5.S3).
 
 The DDL is the design's text. The only differences, all listed in `src/check/manifest.ts` (`DEVIATIONS`) and checked by `src/check/design-fidelity.spec.ts`:
 
@@ -24,7 +25,7 @@ The DDL is the design's text. The only differences, all listed in `src/check/man
 
 Added, because the design requires them elsewhere or Postgres needs them: the NOLOGIN `app_rw` role and its grants, `set_updated_at` triggers (§2.1; statement time, so a long transaction does not age the cursor heartbeat), `raise_append_only` (named in §2.7), a TRUNCATE guard on the ledger, partitions for the current UTC month + 3 (`ensure_monthly_partitions`, no DEFAULT partition, existing partitions' bounds verified), `search_path` pinned on every function (GD-68), and a guard opening every Down section that refuses unless the database is marked disposable.
 
-Gaps in the design that this schema does not paper over are in `docs/DECISION_LOG.md` GD-67…GD-77.
+Gaps in the design that this schema does not paper over are in `docs/DECISION_LOG.md` GD-67…GD-77 (GD-75 i–v ruled and applied by 005).
 
 ## `app_rw` grant classes
 
