@@ -1,9 +1,9 @@
 # packages/shared
 
-The one vocabulary source: ID-prefix registry + ULID codec, ChainKeys, the closed webhook event catalog, payment/payout states and the legal payment transitions.
+The one vocabulary source: ID-prefix registry + ULID codec, ChainKeys, the closed webhook event catalog, payment/payout states and the legal payment transitions, the closed 20-slug problem catalog and the API-key scopes.
 
 - **Package:** `@gateway/shared` — a shared library, never deployed alone
-- **Status:** Filled at P1.T2.S1.
+- **Status:** Filled at P1.T2.S1; `problems.ts` (P-02 catalog) and `api-scopes.ts` (CR-10) added at P1.T7.S1.
 - **Uses packages:** none yet.
 
 ## Owning design docs

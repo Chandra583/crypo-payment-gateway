@@ -101,6 +101,18 @@ regexes = [
   '''whsec_YsTMnQJKnEOWP7wYB7NLx09Lf-Eld4-G''',
   '''sk_live_sp-LVwjwmUiDMv9vCedEv5excU6aPft6GgIa1pnJwcs''',
   '''pk_live_01M2YXHZQGWRB8Q1M2JE73J8AR''',
+  # P1.T7 (operator-approved 2026-10-14): six 64-hex values the design itself
+  # publishes, used verbatim as CI fixtures (RULES.md §8.5). Exact values only.
+  # SHA-256 of the empty string, a universal constant (03-lld §1.3; DESIGN II.2.2):
+  '''e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855''',
+  # 03-lld §1.4 worked example 1: SHA-256 of the POST body, and its signature:
+  '''d848237aee1b423b43786553fcc3690c4696dd4b801e451bc401dba0455892ae''',
+  '''2fab3a501b12bc38cda2229d22517ed87d58047f76e3bef40d84cbf30b903c21''',
+  # 03-lld §1.4 worked example 2: the GET signature:
+  '''d671d27f674ff68ebc7078e004f40bf26f1ebb0ea72c466596d9ef15c17ecf98''',
+  # Example transaction hashes in the 03-lld §6.6 webhook payloads (TRON; EVM with 0x):
+  '''631273198f00b426fec6b8f686fe566c9eac98a0196fcf1ea663cb89c808cc79''',
+  '''c149d054e67af946b8a87882a9e538efc9059b9c3ffd9c1591e28a04f1d72cdc''',
 ]
 # Build output and dependencies are regenerated, never reviewed — scanning them
 # produces noise, not signal. Source and docs are never excluded.

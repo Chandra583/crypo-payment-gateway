@@ -8,6 +8,8 @@ docs/design/
 
 # Generated / vendored
 pnpm-lock.yaml
+# openapi-typescript output; regenerated and drift-checked by the api-contract gate, never hand-formatted.
+packages/api-contract/src/generated/
 **/dist/
 **/.next/
 **/.turbo/

@@ -8,7 +8,7 @@
 # to obtain a green build. Re-running until green without a fix is the same
 # violation. Changes to this file are human-reviewed PRs (CODEOWNERS).
 #
-# STATUS 2026-10-13 (P1.T4.S1 gates implemented; gate 6 with P1.T3.S1):
+# STATUS 2026-10-13 (P1.T4.S1 gates; gate 6 with P1.T3.S1; contract job with P1.T7.S1):
 #   gate 1 secret scan      -> secret-scan        REAL (gitleaks, diffs+history)
 #   gate 2 dependency audit -> dependency-audit   REAL (pnpm audit + Renovate)
 #   gate 3 SAST             -> sast               REAL (semgrep, .semgrep.yml)
@@ -16,12 +16,13 @@
 #   gate 5 headers/CSP      -> headers-csp        REAL (asserts live responses)
 #   gate 6 IaC scan         -> iac-scan           REAL since P1.T3.S1 (credential-
 #                              free Terraform plans → Trivy → iac-policy)
-#   Spectral + breaking-change + changelog -> api-contract  FAILS CLOSED —
-#                              needs packages/api-contract/openapi.yaml (P1.T7).
+#   Spectral + breaking-change + changelog -> api-contract  REAL since P1.T7.S1
+#                              (Spectral → codegen drift → oasdiff vs base →
+#                              changelog; infrastructure/ci/api-contract/gate.sh)
 #   baseline lanes          -> lint-typecheck, tests   REAL since P1.T1.
 #
-# So `ci-gates-complete` stays RED until P1.T7 lands. That is correct and
-# deliberate: a gate with no subject fails rather than pretends.
+# Every job in `ci-gates-complete`'s needs is now a real check. Nothing here
+# may be weakened to keep it green (A.3 R4 above).
 #
 # HARDENING REQUIRED BEFORE THESE GATES ARE TRUSTED FOR RELEASE:
 # the third-party actions below are pinned by TAG, not by commit SHA, and tags
@@ -270,15 +271,43 @@ jobs:
         run: infrastructure/ci/iac-policy/gate6.sh "$RUNNER_TEMP/gate6-plans"
 
   # ────────────── DESIGN II.6.3 — spec-first contract enforcement ──────────────
+  # gate.sh runs, in order: Spectral lint (.spectral.yaml), codegen drift
+  # (src/generated/schema.ts), oasdiff breaking-change detection against the
+  # base ref (/v1 is additive-only, RULES.md §5.1), and changelog enforcement
+  # (spec diff ⇒ CHANGELOG.md diff). Spectral and oasdiff run from images
+  # pinned by digest — see infrastructure/ci/api-contract/README.md for why
+  # Spectral is not an npm devDependency. The checker's own tests run first
+  # (§8.11 blocking proof). REAL since P1.T7.S1.
   api-contract:
     name: 'Spectral + OpenAPI breaking-change + changelog (DESIGN II.6.3)'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Contract gates — NOT IMPLEMENTED, failing closed
+        with:
+          fetch-depth: 0 # the base ref must exist locally for oasdiff + the changelog diff
+      - name: Enable Corepack
+        run: corepack enable pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install (lockfile-only)
+        run: pnpm install --frozen-lockfile
+      - name: Changelog checker tests (§8.11 blocking proof)
+        run: node --test infrastructure/ci/api-contract/check.test.mjs
+      - name: Resolve the base ref
+        id: base
         run: |
-          echo "::error::TODO(P1.T7.S1, then wire here): these three need packages/api-contract/openapi.yaml to exist. (1) Spectral lint; (2) oasdiff-class breaking-change detection — /v1 is additive-only (DESIGN II.2.1); (3) changelog enforcement — CI enforces spec-diff => changelog-diff (II.6.3). Failing closed until implemented."
-          exit 1
+          # Pull request: the base branch's tip. Push to main: the commit before
+          # this push (a brand-new branch push has no "before" and fails closed
+          # in check.mjs, which is correct — the gate cannot decide blind).
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "ref=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Spectral → codegen drift → oasdiff breaking-change → changelog
+        run: infrastructure/ci/api-contract/gate.sh "${{ steps.base.outputs.ref }}" "${{ github.sha }}"
 
   # ────────────────────────── required status check ──────────────────────────
   ci-gates-complete:
