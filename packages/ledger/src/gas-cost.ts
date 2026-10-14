@@ -1,0 +1,130 @@
+/**
+ * The `gas_cost` DTO — 02-lld §7.3, FROZEN (CR-09): the input `confirmator`
+ * hands the posting library inside the settle transaction for R3a/R3b.
+ * Field names and shape are the design's, verbatim; `parseGasCostDto`
+ * validates an untrusted payload into this type and fails loudly otherwise.
+ */
+import { isChainKey, isId, type ChainKey } from '@gateway/shared';
+import { LedgerError } from './errors.js';
+import { parseUnsigned } from './money.js';
+
+/**
+ * `gas_topup`, `collect` and `energy_delegation` are the design's names; the
+ * design gives TRON burn-fallback legs no purpose name, so `burn_fallback` is
+ * taken from `energy_operations.kind` (GD-79).
+ */
+export const GAS_COST_LEG_PURPOSES = [
+  'gas_topup',
+  'collect',
+  'energy_delegation',
+  'burn_fallback',
+] as const;
+export type GasCostLegPurpose = (typeof GAS_COST_LEG_PURPOSES)[number];
+
+export interface GasCostLeg {
+  readonly purpose: GasCostLegPurpose;
+  readonly txid: string;
+  readonly native_base_units: string;
+}
+
+export interface GasCostDto {
+  readonly v: 1;
+  readonly event_id: string;
+  readonly kind: 'gas.rebill';
+  readonly payment_id: string;
+  readonly merchant_id: string;
+  readonly sweep_id: string;
+  readonly chain: ChainKey;
+  readonly legs: readonly GasCostLeg[];
+  readonly native_code: string;
+  readonly native_total_base_units: string;
+  readonly usd_quote: {
+    readonly price_minor_units: string;
+    readonly currency: 'USD';
+    readonly source: 'pricing';
+    readonly quoted_at: string;
+  };
+  readonly cost_basis: 'execution';
+  readonly dedupe_key: string;
+}
+
+const fail = (message: string): never => {
+  throw new LedgerError('invalid_input', `gas_cost DTO: ${message}`);
+};
+const record = (value: unknown, what: string): Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : fail(`${what} must be an object`);
+const unsigned = (value: unknown, what: string): bigint => {
+  try {
+    return parseUnsigned(value, what);
+  } catch (error) {
+    return fail((error as Error).message);
+  }
+};
+const text = (o: Record<string, unknown>, key: string): string =>
+  typeof o[key] === 'string' && o[key] !== '' ? o[key] : fail(`${key} must be a non-empty string`);
+
+/** Validates an untrusted payload as a v1 `gas_cost` DTO. */
+export function parseGasCostDto(input: unknown): GasCostDto {
+  const o = record(input, 'payload');
+  if (o['v'] !== 1) fail('v must be 1');
+  if (o['kind'] !== 'gas.rebill') fail("kind must be 'gas.rebill'");
+  if (o['cost_basis'] !== 'execution')
+    fail("cost_basis must be 'execution' (priced at execution, 02-lld §7.3)");
+  const eventId = text(o, 'event_id');
+  const paymentId = text(o, 'payment_id');
+  const merchantId = text(o, 'merchant_id');
+  const sweepId = text(o, 'sweep_id');
+  const chainKey = text(o, 'chain');
+  if (!isId('events', eventId)) fail('event_id is not an evt_ id');
+  if (!isId('payments', paymentId)) fail('payment_id is not a pay_ id');
+  if (!isId('merchants', merchantId)) fail('merchant_id is not a mer_ id');
+  if (!isId('sweeps', sweepId)) fail('sweep_id is not a swp_ id');
+  if (!isChainKey(chainKey)) fail('chain is not a ChainKey');
+  if (o['dedupe_key'] !== `gasrebill:${sweepId}`) fail('dedupe_key must be gasrebill:<sweep_id>');
+  const nativeCode = text(o, 'native_code');
+  const total = unsigned(o['native_total_base_units'], 'native_total_base_units');
+  if (!Array.isArray(o['legs']) || o['legs'].length === 0) fail('legs must be a non-empty array');
+  let sum = 0n;
+  const legs = (o['legs'] as unknown[]).map((raw, i) => {
+    const leg = record(raw, `legs[${i}]`);
+    const purpose = leg['purpose'];
+    if (!(GAS_COST_LEG_PURPOSES as readonly unknown[]).includes(purpose))
+      fail(`legs[${i}].purpose is unknown`);
+    const units = unsigned(leg['native_base_units'], `legs[${i}].native_base_units`);
+    sum += units;
+    return {
+      purpose: purpose as GasCostLegPurpose,
+      txid: text(leg, 'txid'),
+      native_base_units: units.toString(),
+    };
+  });
+  if (sum !== total) fail(`native_total_base_units ${total} ≠ the sum of the legs ${sum}`);
+  const quote = record(o['usd_quote'], 'usd_quote');
+  if (quote['currency'] !== 'USD') fail("usd_quote.currency must be 'USD'");
+  if (quote['source'] !== 'pricing') fail("usd_quote.source must be 'pricing'");
+  const quotedAt = text(quote, 'quoted_at');
+  if (Number.isNaN(Date.parse(quotedAt))) fail('usd_quote.quoted_at is not a timestamp');
+  const price = unsigned(quote['price_minor_units'], 'usd_quote.price_minor_units');
+  return {
+    v: 1,
+    event_id: eventId,
+    kind: 'gas.rebill',
+    payment_id: paymentId,
+    merchant_id: merchantId,
+    sweep_id: sweepId,
+    chain: chainKey as ChainKey,
+    legs,
+    native_code: nativeCode,
+    native_total_base_units: total.toString(),
+    usd_quote: {
+      price_minor_units: price.toString(),
+      currency: 'USD',
+      source: 'pricing',
+      quoted_at: quotedAt,
+    },
+    cost_basis: 'execution',
+    dedupe_key: `gasrebill:${sweepId}`,
+  };
+}
