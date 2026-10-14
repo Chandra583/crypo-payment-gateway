@@ -51,10 +51,11 @@
  *   G2  an S3 bucket without a full public-access block, or with a public ACL
  *       (the "public-S3 regression");
  *   G3  anything the plan cannot show: provisioners, Terraform actions, a
- *       module called with count/for_each or from outside the repository; and,
- *       with --source, override files, `dynamic` blocks (left out of the plan's
- *       configuration, so their links cannot be traced), provisioners (also in
- *       `removed` blocks), actions and data "external" in the source.
+ *       module instance (count/for_each) or a module from outside the
+ *       repository; and, with --source, override files, `dynamic` blocks (left
+ *       out of the plan's configuration, so their links cannot be traced),
+ *       provisioners (also in `removed` blocks), actions, ephemeral resources
+ *       and data "external" in the source.
  *
  * Resource IDs are "known after apply" at plan time, so links between
  * resources are resolved through the plan's `configuration` references:
@@ -72,8 +73,10 @@
  *     lookup (`var.groups[each.value]`), the plan cannot say which instance
  *     gets which group, so a caller group given to one extra service is not
  *     caught; the signer's mTLS caller check (02-lld §9) is the second layer;
- *   - a value that flows through a `local` (inside try(), coalesce(),
- *     merge(), concat() …) beside a link the checker can trace is not seen;
+ *   - a local that feeds for_each, beside a link the checker can trace
+ *     (try(each.value, …)), is not seen; a key computed from another
+ *     instance's id reads like a plain constant key; a value rewritten by a
+ *     function is traced to its source;
  *   - a CIDR or count that comes from a root input is checked at its
  *     terraform.tfvars.example value only; the real values are reviewed with
  *     the environment;
@@ -265,7 +268,7 @@ function referencesIn(expr) {
  * (a planned module address), to planned resource instances.
  * Returns { resources: Map<address, resource>, unresolved: string[] }.
  */
-export function resolve(model, modAddress, references, depth = 0) {
+export function resolve(model, modAddress, references, depth = 0, keyHint = null) {
   const out = { resources: new Map(), unresolved: [] };
   if (depth > 32) {
     out.unresolved.push('(reference chain too deep)');
@@ -280,10 +283,18 @@ export function resolve(model, modAddress, references, depth = 0) {
   const bareModules = new Set(); // `module.x` listed without any `module.x.<output>`
   const unsafeKeys = new Set(); // type.name whose constant key may not be the real index
   const outputModules = new Set();
+  // A constant key on a module value (var.groups["api"], module.m.out["api"])
+  // is carried down to the resource it came from, so a map built as
+  // { for k, v in res : k => v.id } narrows to res["api"]. Terraform lists the
+  // keyed reference and its bare twin; the twin is skipped.
+  const hasKeyedTwin = (base) => references.some((r) => r.startsWith(`${base}[`));
 
   for (const ref of references) {
     if (CONTEXT_REF.test(ref)) continue;
     if (ref.startsWith('var.')) {
+      const vm = /^var\.([^.[]+)(\[[^\]]+\])?/.exec(ref);
+      if (vm && !vm[2] && hasKeyedTwin(`var.${vm[1]}`)) continue;
+      const hint = dynamicKey ? null : (vm?.[2] ?? keyHint);
       const name = ref.slice(4).split(/[.[]/)[0];
       if (!mod || mod.parentKey === null) {
         out.unresolved.push(`${ref} (a root input, not a resource)`);
@@ -298,11 +309,15 @@ export function resolve(model, modAddress, references, depth = 0) {
       }
       // The parent's planned address is our address minus the last module segment.
       const parentAddress = modAddress.replace(/\.?module\.[^.]+(\[[^\]]*\])?$/, '');
-      merge(out, resolve(model, parentAddress, refs, depth + 1));
+      merge(out, resolve(model, parentAddress, refs, depth + 1, hint));
       continue;
     }
     if (ref.startsWith('module.')) {
-      const m = /^module\.([^.[]+)(\[[^\]]*\])?\.([^.[]+)/.exec(ref);
+      const m = /^module\.([^.[]+)(\[[^\]]*\])?\.([^.[]+)(\[[^\]]+\])?/.exec(ref);
+      if (m && !m[4] && hasKeyedTwin(`module.${m[1]}${m[2] ?? ''}.${m[3]}`)) {
+        outputModules.add(m[1]);
+        continue;
+      }
       if (!m) {
         // Bare `module.x`: normally listed beside `module.x.out`, which is
         // followed. Alone (a splat over a module) it names no output to trace.
@@ -318,7 +333,10 @@ export function resolve(model, modAddress, references, depth = 0) {
         out.unresolved.push(`${ref} (output not found or not a reference)`);
         continue;
       }
-      merge(out, resolve(model, childAddress, refs, depth + 1));
+      merge(
+        out,
+        resolve(model, childAddress, refs, depth + 1, dynamicKey ? null : (m[4] ?? keyHint)),
+      );
       continue;
     }
     if (ref.startsWith('local.') || ref.startsWith('data.')) {
@@ -348,10 +366,16 @@ export function resolve(model, modAddress, references, depth = 0) {
   for (const [typeName, keys] of keyed) {
     const base = `${modAddress ? `${modAddress}.` : ''}${typeName}`;
     const matches = model.resources.filter((r) => baseAddress(r) === base);
+    const hinted =
+      keys.size === 0 && keyHint && !dynamicKey
+        ? matches.filter((r) => r.address.slice(base.length) === keyHint)
+        : [];
     const picked =
-      keys.size === 0 || dynamicKey || unsafeKeys.has(typeName)
-        ? matches
-        : matches.filter((r) => keys.has(r.address.slice(base.length)));
+      hinted.length === 1
+        ? hinted
+        : keys.size === 0 || dynamicKey || unsafeKeys.has(typeName)
+          ? matches
+          : matches.filter((r) => keys.has(r.address.slice(base.length)));
     if (picked.length === 0) {
       out.unresolved.push(`${typeName}${[...keys].join('')} (no planned instance)`);
       continue;
@@ -582,6 +606,23 @@ export function checkPlan(model) {
         'declares Terraform actions; what they do is invisible to the plan',
       );
     }
+  }
+
+  // A module called with count/for_each shows up as an instance key in the
+  // planned module addresses, even when show -json leaves out a for_each
+  // expression that has no references.
+  const iterated = new Set(
+    model.resources
+      .map((r) => r.moduleAddress)
+      .filter((a) => /\[[^\]]*\]/.test(a))
+      .map((a) => a.replace(/(\[[^\]]*\])(?!.*\[).*$/, '$1')),
+  );
+  for (const address of iterated) {
+    fail(
+      'G3',
+      address,
+      'module instance (count/for_each); links inside module instances cannot be traced',
+    );
   }
 
   // `dynamic` blocks are left out of the plan's configuration, so their links
@@ -890,6 +931,7 @@ export function checkPlan(model) {
     const prefixEndpoints = [...prefix.resources.values()];
     const toS3Gateway =
       dests.length === 0 &&
+      (v.prefix_list_id === undefined || v.prefix_list_id === null) &&
       prefix.unresolved.length === 0 &&
       prefixEndpoints.length === 1 &&
       prefixEndpoints[0].type === 'aws_vpc_endpoint' &&
@@ -1313,7 +1355,9 @@ function describe(...results) {
 
 // ── Source scan ──────────────────────────────────────────────────────────────
 
-const OVERRIDE_FILE = /^(?:override|.+_override)\.tf(?:\.json)?$/;
+// Terraform's rule: override.tf(.json), or any name ending in _override.tf(.json)
+// (a bare `_override.tf` included).
+const OVERRIDE_FILE = /^(?:override|.*_override)\.tf(?:\.json)?$/;
 /**
  * HCL constructs a plan never shows (or shows without their links). Each is
  * anchored to the start of a line and to block syntax, so a comment that
@@ -1326,12 +1370,14 @@ const HIDDEN_HCL = [
   [/^\s*action\s+"/m, 'a Terraform action'],
   [/^\s*action_trigger\s*\{/m, 'an action_trigger'],
   [/^\s*data\s+"external"/m, 'data "external" (it runs a program)'],
+  [/^\s*ephemeral\s+"/m, 'an ephemeral resource (absent from the plan; it can run code)'],
 ];
 
 /** The same constructs in a parsed .tf.json document. */
 function hiddenInJson(doc) {
   const found = new Set();
   if (doc.action) found.add('a Terraform action');
+  if (doc.ephemeral) found.add('an ephemeral resource (absent from the plan; it can run code)');
   if (doc.data && typeof doc.data === 'object' && 'external' in doc.data) {
     found.add('data "external" (it runs a program)');
   }

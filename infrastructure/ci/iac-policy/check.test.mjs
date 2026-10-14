@@ -1489,6 +1489,61 @@ describe('third-round fixes (mistakes caught, reasonable Terraform passes)', () 
   });
 });
 
+// Fourth round: the round-2 independent verifier (2026-10-14).
+describe('fourth-round fixes (independent verifier)', () => {
+  test('a module instance (count/for_each) fails even when show -json omits the expression', () => {
+    const plan = build(good());
+    const net = plan.planned_values.root_module.child_modules.find(
+      (m) => m.address === 'module.net',
+    );
+    net.address = 'module.net["x"]';
+    for (const r of net.resources)
+      r.address = r.address.replace(/^module\.net\./, 'module.net["x"].');
+    assert.ok(rules(checkPlan(loadPlan(plan))).includes('G3'));
+  });
+
+  test('a hard-coded prefix list on the signer S3 egress fails', () => {
+    const spec = good();
+    find(spec, 'net', 'aws_vpc_security_group_egress_rule', 'signer_to_s3').values.prefix_list_id =
+      'pl-0123456789abcdef0';
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  const worker = (key, service) => ({
+    type: 'aws_ecs_service',
+    name: 'worker',
+    values: {
+      name: 'worker',
+      tags: { Service: service },
+      network_configuration: [{ assign_public_ip: false }],
+    },
+    expr: {
+      task_definition: ref('aws_ecs_task_definition.app', 'each.key'),
+      network_configuration: [
+        {
+          subnets: ref('var.app_subnet_ids'),
+          security_groups: ref(
+            `var.service_security_group_ids["${key}"]`,
+            'var.service_security_group_ids',
+          ),
+        },
+      ],
+    },
+  });
+
+  test('a new ECS service given var.groups["api"] (a map lookup by constant key) fails', () => {
+    const spec = good();
+    spec.modules.app.resources.push(worker('api', 'api-worker'));
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('the same lookup of a non-caller group passes: the key narrows to that group', () => {
+    const spec = good();
+    spec.modules.app.resources.push(worker('checkout', 'checkout-worker'));
+    assert.deepEqual(run(spec), []);
+  });
+});
+
 describe('source scan (what a plan never shows)', () => {
   const root = mkdtempSync(join(tmpdir(), 'iac-source-'));
   after(() => rmSync(root, { recursive: true, force: true }));
@@ -1518,6 +1573,16 @@ describe('source scan (what a plan never shows)', () => {
     'removed {\n  from = aws_vpc.old\n  provisioner "local-exec" {\n    when    = destroy\n    command = "x"\n  }\n}\n',
   );
   put('jext/main.tf.json', '{ "data": { "external": { "x": { "program": ["sh"] } } } }\n');
+  put('ovr2/_override.tf', 'resource "aws_route_table" "signer" {}\n');
+  put(
+    'eph/main.tf',
+    'ephemeral "aws_lambda_invocation" "x" {\n  function_name = "f"\n  payload = "{}"\n}\n',
+  );
+  put('jeph/main.tf.json', '{ "ephemeral": { "aws_lambda_invocation": { "x": {} } } }\n');
+  put(
+    'jesc/main.tf.json',
+    '{ "remov\\u0065d": [{ "from": "aws_eip.old", "provisi\\u006fner": [{ "local-exec": {} }] }] }\n',
+  );
   put('ovr/signer_override.tf', 'resource "aws_route_table" "signer" {}\n');
   put(
     'prov/main.tf',
@@ -1531,7 +1596,20 @@ describe('source scan (what a plan never shows)', () => {
     const found = scanSource(root)
       .map((f) => f.address.split('/')[0])
       .sort();
-    assert.deepEqual(found, ['act', 'dyn', 'ext', 'jext', 'json', 'ovr', 'prov', 'rmprov']);
+    assert.deepEqual(found, [
+      'act',
+      'dyn',
+      'eph',
+      'ext',
+      'jeph',
+      'jesc',
+      'jext',
+      'json',
+      'ovr',
+      'ovr2',
+      'prov',
+      'rmprov',
+    ]);
     assert.ok(scanSource(root).every((f) => f.rule === 'G3'));
   });
 
