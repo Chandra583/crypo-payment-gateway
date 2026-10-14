@@ -1,0 +1,111 @@
+/**
+ * Graph 19 node 5: the migrations apply, revert completely, and re-apply to
+ * the identical catalog. Leaves the schema up for the other files.
+ */
+import { describe, expect, it } from 'vitest';
+import { migrate } from '../runner.js';
+import { MIGRATION_FILES } from '../check/manifest.js';
+import { testDatabaseUrl, withClient, type Client } from './client.js';
+
+/** Everything the migrations own in `public`, rendered as text, extension members excluded. */
+const FINGERPRINT_SQL = `
+  SELECT 'rel ' || c.relname || ' ' || c.relkind::text || ' ' || coalesce(c.relacl::text, '') AS item
+    FROM pg_class c
+   WHERE c.relnamespace = 'public'::regnamespace AND c.relname NOT LIKE 'pgmigrations%'
+     AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+  UNION ALL
+  SELECT 'col ' || c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+         || ' notnull=' || a.attnotnull || ' default=' || coalesce(pg_get_expr(ad.adbin, ad.adrelid), '')
+    FROM pg_attribute a
+    JOIN pg_class c ON c.oid = a.attrelid
+    LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+   WHERE c.relnamespace = 'public'::regnamespace AND c.relname NOT LIKE 'pgmigrations%'
+     AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+  UNION ALL
+  SELECT 'con ' || conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid)
+    FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND conrelid <> 0
+     AND conrelid::regclass::text NOT LIKE 'pgmigrations%'
+  UNION ALL
+  SELECT 'idx ' || pg_get_indexdef(i.indexrelid)
+    FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
+   WHERE c.relnamespace = 'public'::regnamespace AND c.relname NOT LIKE 'pgmigrations%'
+  UNION ALL
+  SELECT 'trg ' || pg_get_triggerdef(t.oid)
+    FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+   WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
+  UNION ALL
+  SELECT 'fn ' || pg_get_functiondef(p.oid) || ' acl=' || coalesce(p.proacl::text, '')
+    FROM pg_proc p
+   WHERE p.pronamespace = 'public'::regnamespace
+     AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+  UNION ALL
+  SELECT 'comment ' || c.relname || '.' || a.attname || ' ' || col_description(c.oid, a.attnum)
+    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+   WHERE c.relnamespace = 'public'::regnamespace AND col_description(c.oid, a.attnum) IS NOT NULL
+  UNION ALL
+  SELECT 'ext ' || extname FROM pg_extension WHERE extname <> 'plpgsql'
+  UNION ALL
+  SELECT 'schema-acl ' || coalesce(nspacl::text, '') FROM pg_namespace WHERE nspname = 'public'
+  ORDER BY 1`;
+
+async function fingerprint(c: Client): Promise<string[]> {
+  const result = await c.query<{ item: string }>(FINGERPRINT_SQL);
+  return result.rows.map((r) => r.item);
+}
+
+describe('migration lifecycle (graph 19 node 5)', () => {
+  it('up → down all → up reproduces the identical catalog', async () => {
+    const url = testDatabaseUrl();
+    const quiet = { databaseUrl: url, log: () => undefined } as const;
+    await migrate({ ...quiet, direction: 'up' });
+    const before = await withClient(fingerprint);
+    expect(before.filter((i) => i.startsWith('rel ')).length).toBeGreaterThan(28);
+
+    const reverted = await migrate({
+      ...quiet,
+      direction: 'down',
+      count: Infinity,
+      allowDown: true,
+    });
+    expect(reverted.map((m) => `${m.name}.sql`)).toEqual([...MIGRATION_FILES].reverse());
+
+    await withClient(async (c) => {
+      // Down leaves nothing behind but node-pg-migrate's own bookkeeping table.
+      expect(await fingerprint(c)).toEqual(['schema-acl ' + (await publicAclWithoutAppRw(c))]);
+      const applied = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM pgmigrations');
+      expect(applied.rows[0]?.n).toBe('0');
+      const role = await c.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM pg_roles WHERE rolname = 'app_rw'`,
+      );
+      expect(role.rows[0]?.n).toBe('1'); // cluster-wide; never dropped
+    });
+
+    const reapplied = await migrate({ ...quiet, direction: 'up' });
+    expect(reapplied.map((m) => `${m.name}.sql`)).toEqual([...MIGRATION_FILES]);
+    expect(await withClient(fingerprint)).toEqual(before);
+  });
+
+  it('down is refused without the flag or off loopback, before any connection', async () => {
+    const url = testDatabaseUrl();
+    await expect(migrate({ databaseUrl: url, direction: 'down', count: 1 })).rejects.toThrow(
+      /MIGRATIONS_ALLOW_DOWN/,
+    );
+    await expect(
+      migrate({
+        databaseUrl: 'postgres://u:p@db.internal:5432/gateway',
+        direction: 'down',
+        count: 1,
+        allowDown: true,
+      }),
+    ).rejects.toThrow(/loopback/);
+  });
+});
+
+async function publicAclWithoutAppRw(c: Client): Promise<string> {
+  const result = await c.query<{ acl: string }>(
+    `SELECT coalesce(nspacl::text, '') AS acl FROM pg_namespace WHERE nspname = 'public'`,
+  );
+  const acl = result.rows[0]?.acl ?? '';
+  expect(acl).not.toContain('app_rw=');
+  return acl;
+}

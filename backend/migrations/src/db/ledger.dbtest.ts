@@ -1,0 +1,377 @@
+/**
+ * Graph 08 against a real database: the ledger is append-only for every role,
+ * every txn group balances per unit at COMMIT, a replayed posting is a no-op,
+ * and the balance check cannot be fooled by a temp table (GD-68).
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { connect, errorMessage, sqlState, type Client } from './client.js';
+import {
+  insertLeg,
+  makeLedgerAccounts,
+  makeWorld,
+  newGroup,
+  type LedgerAccounts,
+} from './fixtures.js';
+
+let owner: Client;
+let app: Client;
+let acct: LedgerAccounts;
+
+beforeAll(async () => {
+  owner = await connect();
+  acct = await makeLedgerAccounts(owner, await makeWorld(owner));
+  app = await connect();
+  await app.query('SET ROLE app_rw');
+});
+afterAll(async () => {
+  await app.end();
+  await owner.end();
+});
+
+async function legCount(group: string): Promise<number> {
+  const r = await owner.query<{ n: string }>(
+    'SELECT count(*)::text AS n FROM ledger_entries WHERE txn_group_id = $1',
+    [group],
+  );
+  return Number(r.rows[0]?.n);
+}
+
+/** Runs `fn` in a transaction on `c` and returns the COMMIT error message, or 'committed'. */
+async function commitOutcome(c: Client, fn: () => Promise<void>): Promise<string> {
+  await c.query('BEGIN');
+  try {
+    await fn();
+  } catch (error) {
+    await c.query('ROLLBACK');
+    throw error;
+  }
+  try {
+    await c.query('COMMIT');
+    return 'committed';
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+describe('balanced groups (04-lld §3.4 invariant 1)', () => {
+  it('a balanced fiat group commits; each leg alone is unbalanced until COMMIT (deferred)', async () => {
+    const g = newGroup();
+    const outcome = await commitOutcome(app, async () => {
+      await insertLeg(app, { group: g, account: acct.usdA, direction: 'debit', minor: '1500' });
+      await insertLeg(app, { group: g, account: acct.usdB, direction: 'credit', minor: '1500' });
+    });
+    expect(outcome).toBe('committed');
+    expect(await legCount(g)).toBe(2);
+  });
+
+  it('an unbalanced group fails at COMMIT and leaves nothing behind', async () => {
+    const g = newGroup();
+    const outcome = await commitOutcome(app, async () => {
+      await insertLeg(app, { group: g, account: acct.usdA, direction: 'debit', minor: '1500' });
+      await insertLeg(app, { group: g, account: acct.usdB, direction: 'credit', minor: '1499' });
+    });
+    expect(outcome).toContain(`unbalanced ledger group ${g}`);
+    expect(await legCount(g)).toBe(0);
+  });
+
+  it('balances per unit: equal numbers in different units do not balance', async () => {
+    const g = newGroup();
+    const outcome = await commitOutcome(app, async () => {
+      await insertLeg(app, { group: g, account: acct.usdA, direction: 'debit', minor: '700' });
+      await insertLeg(app, { group: g, account: acct.cryptoB, direction: 'credit', base: '700' });
+    });
+    expect(outcome).toContain('unbalanced ledger group');
+  });
+
+  it('a balanced two-unit group commits (uint256-scale crypto amounts)', async () => {
+    const g = newGroup();
+    const big = '115792089237316195423570985008687907853269984665640564039457584007913129639935';
+    const outcome = await commitOutcome(app, async () => {
+      await insertLeg(app, { group: g, account: acct.usdA, direction: 'debit', minor: '1' });
+      await insertLeg(app, { group: g, account: acct.usdB, direction: 'credit', minor: '1' });
+      await insertLeg(app, { group: g, account: acct.cryptoA, direction: 'debit', base: big });
+      await insertLeg(app, { group: g, account: acct.cryptoB, direction: 'credit', base: big });
+    });
+    expect(outcome).toBe('committed');
+  });
+
+  it('a later transaction cannot unbalance an already-committed group', async () => {
+    const g = newGroup();
+    await commitOutcome(app, async () => {
+      await insertLeg(app, { group: g, account: acct.usdA, direction: 'debit', minor: '10' });
+      await insertLeg(app, { group: g, account: acct.usdB, direction: 'credit', minor: '10' });
+    });
+    const outcome = await commitOutcome(app, async () => {
+      await insertLeg(app, {
+        group: g,
+        account: acct.usdA,
+        direction: 'debit',
+        minor: '5',
+        eventType: 'other_event',
+      });
+    });
+    expect(outcome).toContain(`unbalanced ledger group ${g}`);
+    expect(await legCount(g)).toBe(2);
+  });
+});
+
+describe('post-once (04-lld §3.4 invariant 4)', () => {
+  it('a replay of a posted event hits ledger_entries_once_uq; ON CONFLICT DO NOTHING makes it a no-op', async () => {
+    const g = newGroup();
+    const src = `pay_${g}`;
+    const legs = [
+      { account: acct.usdA, direction: 'debit', minor: '250' },
+      { account: acct.usdB, direction: 'credit', minor: '250' },
+    ] as const;
+    await commitOutcome(app, async () => {
+      for (const l of legs)
+        await insertLeg(app, { ...l, group: g, eventType: 'r_test', sourceId: src });
+    });
+    // A retried job mints a fresh group id; the index still recognises the business event.
+    const replay = newGroup();
+    await app.query('BEGIN');
+    expect(
+      await sqlState(
+        insertLeg(app, { ...legs[0], group: replay, eventType: 'r_test', sourceId: src }),
+      ),
+    ).toBe('23505');
+    await app.query('ROLLBACK');
+    let inserted = 0;
+    const outcome = await commitOutcome(app, async () => {
+      for (const l of legs)
+        inserted += (
+          await insertLeg(app, { ...l, group: replay, eventType: 'r_test', sourceId: src }, true)
+        ).inserted;
+    });
+    expect([outcome, inserted]).toEqual(['committed', 0]);
+  });
+
+  it('an R9 reversal (reversal_of set) mirrors the legs and balances', async () => {
+    const g = newGroup();
+    const ids: string[] = [];
+    await commitOutcome(app, async () => {
+      ids.push(
+        (
+          await insertLeg(app, {
+            group: g,
+            account: acct.usdA,
+            direction: 'debit',
+            minor: '90',
+            eventType: 'r_rev',
+            sourceId: g,
+          })
+        ).id,
+      );
+      ids.push(
+        (
+          await insertLeg(app, {
+            group: g,
+            account: acct.usdB,
+            direction: 'credit',
+            minor: '90',
+            eventType: 'r_rev',
+            sourceId: g,
+          })
+        ).id,
+      );
+    });
+    const r = newGroup();
+    const outcome = await commitOutcome(app, async () => {
+      await insertLeg(app, {
+        group: r,
+        account: acct.usdA,
+        direction: 'credit',
+        minor: '90',
+        eventType: 'entry_reversed',
+        sourceId: g,
+        reversalOf: ids[0] as string,
+      });
+      await insertLeg(app, {
+        group: r,
+        account: acct.usdB,
+        direction: 'debit',
+        minor: '90',
+        eventType: 'entry_reversed',
+        sourceId: g,
+        reversalOf: ids[1] as string,
+      });
+    });
+    expect(outcome).toBe('committed');
+  });
+
+  it('GD-75 (characterisation): the schema does not stop a second reversal of the same leg', async () => {
+    const g = newGroup();
+    let debit = '';
+    let credit = '';
+    await commitOutcome(app, async () => {
+      debit = (
+        await insertLeg(app, {
+          group: g,
+          account: acct.usdA,
+          direction: 'debit',
+          minor: '30',
+          eventType: 'r_twice',
+          sourceId: g,
+        })
+      ).id;
+      credit = (
+        await insertLeg(app, {
+          group: g,
+          account: acct.usdB,
+          direction: 'credit',
+          minor: '30',
+          eventType: 'r_twice',
+          sourceId: g,
+        })
+      ).id;
+    });
+    for (let i = 0; i < 2; i += 1) {
+      const r = newGroup();
+      const outcome = await commitOutcome(app, async () => {
+        await insertLeg(app, {
+          group: r,
+          account: acct.usdA,
+          direction: 'credit',
+          minor: '30',
+          eventType: 'entry_reversed',
+          sourceId: g,
+          reversalOf: debit,
+        });
+        await insertLeg(app, {
+          group: r,
+          account: acct.usdB,
+          direction: 'debit',
+          minor: '30',
+          eventType: 'entry_reversed',
+          sourceId: g,
+          reversalOf: credit,
+        });
+      });
+      // Both commit today. P1.T6 must make reversal idempotent (GD-75); flip this when it does.
+      expect(outcome).toBe('committed');
+    }
+  });
+});
+
+describe('leg shape CHECKs', () => {
+  it.each([
+    ['no amount', {}],
+    ['both amounts', { minor: '5', base: '5' }],
+    ['zero', { minor: '0' }],
+    ['negative', { minor: '-5' }],
+  ] as const)('rejects %s', async (_name, amounts) => {
+    await app.query('BEGIN');
+    try {
+      expect(
+        await sqlState(
+          insertLeg(app, { group: newGroup(), account: acct.usdA, direction: 'debit', ...amounts }),
+        ),
+      ).toBe('23514');
+    } finally {
+      await app.query('ROLLBACK');
+    }
+  });
+});
+
+describe('append-only (04-lld §2.7, §3.4 invariant 2)', () => {
+  let leg = '';
+  beforeAll(async () => {
+    const g = newGroup();
+    await commitOutcome(app, async () => {
+      leg = (
+        await insertLeg(app, { group: g, account: acct.usdA, direction: 'debit', minor: '11' })
+      ).id;
+      await insertLeg(app, { group: g, account: acct.usdB, direction: 'credit', minor: '11' });
+    });
+  });
+
+  it('app_rw has no UPDATE, DELETE or TRUNCATE', async () => {
+    for (const sql of [
+      `UPDATE ledger_entries SET description = 'x' WHERE id = $1`,
+      'DELETE FROM ledger_entries WHERE id = $1',
+    ]) {
+      await app.query('BEGIN');
+      expect(await sqlState(app.query(sql, [leg]))).toBe('42501');
+      await app.query('ROLLBACK');
+    }
+    await app.query('BEGIN');
+    expect(await sqlState(app.query('TRUNCATE ledger_entries'))).toBe('42501');
+    await app.query('ROLLBACK');
+  });
+
+  it('the owner is stopped by the triggers: UPDATE, DELETE and TRUNCATE all raise', async () => {
+    const cases: readonly (readonly [string, string])[] = [
+      [
+        `UPDATE ledger_entries SET description = 'x' WHERE id = $1`,
+        'append-only: UPDATE on ledger_entries',
+      ],
+      ['DELETE FROM ledger_entries WHERE id = $1', 'append-only: DELETE on ledger_entries'],
+    ];
+    for (const [sql, message] of cases) {
+      await owner.query('BEGIN');
+      expect(await errorMessage(owner.query(sql, [leg]))).toBe(message);
+      await owner.query('ROLLBACK');
+    }
+    await owner.query('BEGIN');
+    expect(await errorMessage(owner.query('TRUNCATE ledger_entries'))).toBe(
+      'append-only: TRUNCATE on ledger_entries',
+    );
+    await owner.query('ROLLBACK');
+    expect(await legCount(newGroup())).toBe(0);
+    const still = await owner.query<{ n: string }>(
+      'SELECT count(*)::text AS n FROM ledger_entries WHERE id = $1',
+      [leg],
+    );
+    expect(still.rows[0]?.n).toBe('1');
+  });
+});
+
+describe('GD-68: the balance check reads public.ledger_entries, whatever the session shadows', () => {
+  const shadow = `CREATE TEMP TABLE ledger_entries
+    (txn_group_id text, asset_id text, direction text, amount_minor bigint, amount_base numeric)`;
+
+  it('a temp table named ledger_entries does not hide an unbalanced group', async () => {
+    const attacker = await connect();
+    try {
+      await attacker.query('SET ROLE app_rw');
+      await attacker.query(shadow);
+      const g = newGroup();
+      const outcome = await commitOutcome(attacker, async () => {
+        await attacker.query(
+          `INSERT INTO public.ledger_entries (id, txn_group_id, account_id, direction, amount_minor, event_type, source_type, source_id)
+           VALUES ($1, $2, $3, 'debit', 999, 'shadow', 'test', $2)`,
+          [`led_${newGroup()}`, g, acct.usdA],
+        );
+      });
+      expect(outcome).toContain(`unbalanced ledger group ${g}`);
+      expect(await legCount(g)).toBe(0);
+    } finally {
+      await attacker.end();
+    }
+  });
+
+  it('control: with the pin removed the same attack passes (the pin is load-bearing)', async () => {
+    const lab = await connect();
+    try {
+      await lab.query('BEGIN');
+      await lab.query('ALTER FUNCTION assert_group_balanced() RESET search_path');
+      await lab.query('SET LOCAL ROLE app_rw');
+      await lab.query(shadow);
+      const g = newGroup();
+      await lab.query(
+        `INSERT INTO public.ledger_entries (id, txn_group_id, account_id, direction, amount_minor, event_type, source_type, source_id)
+         VALUES ($1, $2, $3, 'debit', 999, 'shadow', 'test', $2)`,
+        [`led_${newGroup()}`, g, acct.usdA],
+      );
+      // Fire the deferred check now instead of at COMMIT: it reads the empty temp table and passes.
+      await lab.query('SET CONSTRAINTS ledger_balance_chk IMMEDIATE');
+      await lab.query('ROLLBACK');
+    } finally {
+      await lab.end();
+    }
+    const config = await owner.query<{ config: string[] | null }>(
+      `SELECT proconfig AS config FROM pg_proc WHERE proname = 'assert_group_balanced'`,
+    );
+    expect(config.rows[0]?.config).toEqual(['search_path=public, pg_temp']);
+  });
+});

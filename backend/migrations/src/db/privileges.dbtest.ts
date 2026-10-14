@@ -1,0 +1,125 @@
+/**
+ * The app_rw privilege matrix, read back from the catalog and exercised:
+ * exactly the grant class of each table (manifest.ts), nothing on the
+ * migration bookkeeping, no way to switch the ledger's guards off.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { GRANT_CLASSES, MANIFEST_28 } from '../check/manifest.js';
+import { asAppRwRolledBack, connect, sqlState, type Client } from './client.js';
+
+const PRIVILEGES = [
+  'SELECT',
+  'INSERT',
+  'UPDATE',
+  'DELETE',
+  'TRUNCATE',
+  'REFERENCES',
+  'TRIGGER',
+] as const;
+
+let c: Client;
+beforeAll(async () => {
+  c = await connect();
+});
+afterAll(async () => {
+  await c.end();
+});
+
+async function has(sql: string, args: readonly unknown[]): Promise<boolean> {
+  const result = await c.query<{ ok: boolean }>(sql, [...args]);
+  return result.rows[0]?.ok === true;
+}
+
+describe('app_rw privileges', () => {
+  it.each(Object.entries(MANIFEST_28))('%s: exactly its grant class', async (table, spec) => {
+    const granted: string[] = [];
+    for (const privilege of PRIVILEGES) {
+      if (await has(`SELECT has_table_privilege('app_rw', $1, $2) AS ok`, [table, privilege]))
+        granted.push(privilege);
+    }
+    expect(granted.sort()).toEqual([...GRANT_CLASSES[spec.grant]].sort());
+  });
+
+  it('partitions carry no grants of their own (access goes through the parent)', async () => {
+    const children = await c.query<{ name: string }>(
+      `SELECT i.inhrelid::regclass::text AS name FROM pg_inherits i
+        WHERE i.inhparent IN ('chain_txs'::regclass, 'webhook_deliveries'::regclass)`,
+    );
+    expect(children.rows.length).toBe(8);
+    for (const { name } of children.rows) {
+      for (const privilege of PRIVILEGES) {
+        expect(
+          await has(`SELECT has_table_privilege('app_rw', $1, $2) AS ok`, [name, privilege]),
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('is a NOLOGIN role with no elevated attributes and no memberships', async () => {
+    const role = await c.query<Record<string, boolean>>(
+      `SELECT rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
+         FROM pg_roles WHERE rolname = 'app_rw'`,
+    );
+    expect(role.rows).toEqual([
+      {
+        rolcanlogin: false,
+        rolsuper: false,
+        rolcreaterole: false,
+        rolcreatedb: false,
+        rolreplication: false,
+        rolbypassrls: false,
+      },
+    ]);
+    const memberships = await c.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = 'app_rw'`,
+    );
+    expect(memberships.rows[0]?.n).toBe('0');
+  });
+
+  it('can use the schema but not create in it; cannot touch pgmigrations or run partition maintenance', async () => {
+    expect(await has(`SELECT has_schema_privilege('app_rw', 'public', 'USAGE') AS ok`, [])).toBe(
+      true,
+    );
+    expect(await has(`SELECT has_schema_privilege('app_rw', 'public', 'CREATE') AS ok`, [])).toBe(
+      false,
+    );
+    for (const privilege of PRIVILEGES) {
+      expect(
+        await has(`SELECT has_table_privilege('app_rw', 'pgmigrations', $1) AS ok`, [privilege]),
+      ).toBe(false);
+    }
+    expect(
+      await has(
+        `SELECT has_function_privilege('app_rw', 'ensure_monthly_partitions(regclass, integer, timestamptz)', 'EXECUTE') AS ok`,
+        [],
+      ),
+    ).toBe(false);
+  });
+
+  it('cannot switch off triggers, replication-role them away, or create objects', async () => {
+    await asAppRwRolledBack(c, async () => {
+      await c.query('SAVEPOINT s');
+      expect(
+        await sqlState(
+          c.query('ALTER TABLE ledger_entries DISABLE TRIGGER ledger_entries_immutable'),
+        ),
+      ).toBe('42501');
+      await c.query('ROLLBACK TO SAVEPOINT s');
+      expect(await sqlState(c.query(`SET LOCAL session_replication_role = 'replica'`))).toBe(
+        '42501',
+      );
+      await c.query('ROLLBACK TO SAVEPOINT s');
+      expect(await sqlState(c.query('CREATE TABLE public.ledger_shadow (id text)'))).toBe('42501');
+      await c.query('ROLLBACK TO SAVEPOINT s');
+      expect(
+        await sqlState(
+          c.query(`CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'`),
+        ),
+      ).toBe('42501');
+      await c.query('ROLLBACK TO SAVEPOINT s');
+      expect(await sqlState(c.query(`SELECT ensure_monthly_partitions('chain_txs')`))).toBe(
+        '42501',
+      );
+    });
+  });
+});

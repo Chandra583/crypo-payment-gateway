@@ -1,0 +1,15 @@
+// The DB suite (`pnpm run test:db`): *.dbtest.ts against MIGRATIONS_TEST_DATABASE_URL,
+// a throwaway loopback Postgres (infrastructure/ci/migrations/db-gate.sh starts
+// one). Files run one at a time because they share that database. The suite
+// never skips: without a database it fails (src/db/setup.ts).
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  test: {
+    include: ['src/**/*.dbtest.ts'],
+    globalSetup: ['src/db/setup.ts'],
+    fileParallelism: false,
+    testTimeout: 60_000,
+    hookTimeout: 120_000,
+  },
+});
