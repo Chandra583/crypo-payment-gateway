@@ -178,6 +178,8 @@ describe('helpers', () => {
     expect(isStorableResponse({ status: 409, problemSlug: 'state_conflict' })).toBe(true);
     expect(isStorableResponse({ status: 404, problemSlug: 'not_found' })).toBe(false);
     expect(isStorableResponse({ status: 400 })).toBe(false);
+    // A slug that does not match its catalog status is not trusted.
+    expect(isStorableResponse({ status: 409, problemSlug: 'validation' })).toBe(false);
     expect([429, 500, 502, 503, 302].some((status) => isStorableResponse({ status }))).toBe(false);
   });
 

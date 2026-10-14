@@ -28,7 +28,7 @@
  * interface and must pass the same spec (idempotency.spec.ts).
  */
 import { createHash, randomUUID } from 'node:crypto';
-import type { ProblemSlug } from '@gateway/shared';
+import { PROBLEM_CATALOG, type ProblemSlug } from '@gateway/shared';
 
 export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
 export const IDEMPOTENCY_REPLAYED_HEADER = 'Idempotency-Replayed';
@@ -59,9 +59,12 @@ export function isStorableResponse(
 ): boolean {
   if (response.status >= 200 && response.status < 300) return true;
   if (response.status >= 400 && response.status < 500) {
+    // The slug must be one of the deterministic ones AND carry its own catalog
+    // status, so a mislabelled response is never stored.
     return (
       response.problemSlug !== undefined &&
-      DETERMINISTIC_PROBLEM_SLUGS.includes(response.problemSlug)
+      DETERMINISTIC_PROBLEM_SLUGS.includes(response.problemSlug) &&
+      PROBLEM_CATALOG[response.problemSlug].status === response.status
     );
   }
   return false;

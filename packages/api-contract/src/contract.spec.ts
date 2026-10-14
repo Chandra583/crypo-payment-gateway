@@ -75,7 +75,7 @@ describe('openapi.yaml — document shape', () => {
         ids.add(id);
       }
     }
-    expect(ids.size).toBeGreaterThanOrEqual(38);
+    expect(ids.size).toBeGreaterThanOrEqual(41);
   });
 });
 
