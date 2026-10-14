@@ -2,41 +2,52 @@
 
 05-lld §2.4 gate 6: "Terraform plan checked for public-S3 / open-SG regressions; `signer` subnet rules are policy-as-code with a required second review (CODEOWNERS)." This directory is that gate: `gate6.sh` runs it end to end, and `check.mjs` is the policy.
 
+## What it is for
+
+A safety net that keeps honest mistakes and regressions out of the signer zone and the edge. It is strict by construction: only approved resource types may appear, every link must be traced, and anything it cannot see fails. It is not, and no static check of a plan can be, proof against someone writing deliberately evasive Terraform. That is what the named CODEOWNERS review of `infrastructure/` is for (RULES.md §12.4; 05-lld §2.4 gate 6, "a required second review"). Operator decision 2026-10-14, after two review rounds kept finding new evasive shapes (`docs/DECISION_LOG.md`).
+
 ## What fails
 
-`check.mjs` reads `terraform show -json` plans (one per environment):
+`check.mjs` reads `terraform show -json` plans (one per environment), and with `--source <dir>` the Terraform source itself:
 
 | Rule | Fails when |
 |---|---|
+| T1 | a resource type is not in `ALLOWED_TYPES` (the types the reviewed baseline uses, plus the S3 types G2 governs), or the plan reads any data source. Adding a type is a reviewed gate change: check how the new type can place, attach or route into the signer zone, and extend the rules if it can |
 | S1 | no subnet tagged `Zone = signer` exists, so the zone itself is missing |
 | S2 | an `aws_route` targets a signer route table; a signer route table declares inline routes or propagates VPN routes; anything else attaches to it (VPN route propagation, an endpoint association, a gateway endpoint other than S3); or a signer subnet has no explicit route-table association |
 | S3 | a signer subnet maps public IPs; anything except the signer service and the KMS, ECR api/dkr and Logs interface endpoints is placed in a signer subnet, through any placement attribute (`subnet_id(s)`, `subnets`, `vpc_zone_identifier`, …; hard-coded IDs fail too); or a placement block is missing from the plan's configuration, which is how a `dynamic` block appears |
 | S4 | the signer group gets a CIDR rule, an inline or `dynamic` rule, or a legacy `aws_security_group_rule` on it or pointing at it; inbound from anything but the `api`, `sweeper`, `payout` groups; outbound to anything but the endpoints group (443), Postgres (5432) or the S3 gateway endpoint (443); any other group gets an egress path to it, or an egress whose destination cannot be traced; two groups carry the same trusted tag (a look-alike `Service = api` or `Zone = endpoints`); or a trusted group is worn by the wrong kind of resource (caller groups: ECS services only; the endpoints group: the allowed interface endpoints only; Postgres: the database only) |
 | S5 | there is no KMS interface endpoint with private DNS inside the signer subnets |
 | S6 | the signer ECS service is missing or duplicated, leaves the signer subnets or group, or gets a public IP; anything else uses the signer group, by any attribute (`aws_network_interface_sg_attachment` included); or anything references a signer subnet, group, route table or task definition through an attribute the other rules do not cover (a catch-all: a second ECS service running the signer's task definition fails here) |
-| S7 | a resource that touches the signer zone has no instance in the plan, or its `count`/`for_each` depends on an input: gate 6 plans with `terraform.tfvars.example`, so real inputs would create something the gate never saw |
-| G1 | any ingress rule, including inline ingress on the VPC default group, is open to a large share of the internet: IPv4 `/0`…`/7` (so `0.0.0.0/1` + `128.0.0.0/1` fails too) or IPv6 `/0`…`/3` |
+| S7 | a resource block has no instance in the plan (gate 6 plans with `terraform.tfvars.example`, so nothing could check it; make the example inputs create it), or a block that touches the signer zone has a `count`/`for_each` an input chooses |
+| G1 | any ingress rule, including inline ingress on the VPC default group, takes a CIDR source outside private address space (RFC 1918, RFC 6598, IPv6 ULA `fc00::/7`): `0.0.0.0/0`, the `0.0.0.0/1` + `128.0.0.0/1` pair and a list of public `/8`s all fail alike |
 | G2 | an S3 bucket lacks a public-access block with all four flags true, or has a public ACL |
-| G3 | a resource has provisioners (`local-exec` can call the AWS CLI), or is a CloudFormation stack, Cloud Control resource, Service Catalog product, SSM association or Lambda invocation: what they create is invisible to the plan |
+| G3 | something the plan cannot show: provisioners, Terraform actions, a module called with `count`/`for_each`, or a nested block the plan holds more times than the configuration declares (a `dynamic` block, alone or beside static ones). With `--source`: an override file (`override.tf`, `*_override.tf`, `.json` forms; Terraform merges it, but the gate's scratch copy drops it), a `removed` block (it can carry a destroy-time provisioner), an `action` / `action_trigger`, or `data "external"` |
 
 At plan time resource IDs are "known after apply", so links are traced through the plan's `configuration` references: `var.x` to the parent module's argument, `module.m.out` to the child's output, `each.value` / `count.index` to the resource's `for_each` / `count` expression, down to the resource, which must be of the type the attribute names: a `route_table_id` read off a route-table association, or a `security_group_id` read off another rule, ends at the wrong type and cannot be traced. A key computed from `each`/`count` never narrows a reference to one instance. **A link it cannot trace is a violation** wherever a rule depends on it. That covers locals, data sources, root inputs, splats over a module, references that resolve to nothing, and hard-coded IDs. It never passes what it could not see.
 
-**Known limit.** When one resource block serves several ECS services through a map lookup (`var.groups[each.value]`, as `modules/ecs` does), the plan cannot say which instance gets which group. So a caller group (`api`) given to one extra service is not caught. The signer's mTLS caller check (02-lld §9) is the second layer. Trivy is a second opinion only: its 0.75.0 checks miss open ingress on separate rule resources, and it honours inline ignores. G1 and the signer rules here are the controls.
+**Known limits** (the reason the CODEOWNERS review exists):
+- When one resource block serves several ECS services through a map lookup (`var.groups[each.value]`, as `modules/ecs` does), the plan cannot say which instance gets which group. So a caller group (`api`) given to one extra service is not caught. The signer's mTLS caller check (02-lld §9) is the second layer.
+- A value that flows through a `local` inside `try()`/`coalesce()`, beside a link the checker can trace, is not seen.
+- An ingress prefix list passed in as an input (the CloudFront origin-facing list on the ALB) is trusted as reviewed configuration.
+- Trivy is a second opinion only: its 0.75.0 checks miss open ingress on separate rule resources, and it honours inline ignores. G1 and the rules here are the controls.
 
 ## Run it
 
 ```bash
 infrastructure/ci/iac-policy/gate6.sh [plan-output-dir]   # the whole gate (Docker + Node 22)
 node infrastructure/ci/iac-policy/check.mjs <plan.json>...  # the policy alone
+node infrastructure/ci/iac-policy/check.mjs --source infrastructure/terraform  # the source scan alone
 node infrastructure/ci/iac-policy/check.mjs --json <plan.json>...
 node --test infrastructure/ci/iac-policy/check.test.mjs     # its own tests, no Docker
 ```
 
 `check.mjs` exits 0 on a pass, 1 on violations (blocks the merge) and 2 when it could not run. It never exits 0 when it could not look. `gate6.sh` exits non-zero on any failed step, a missing tool included.
 
-`gate6.sh` runs four steps:
+`gate6.sh` runs these steps:
+0. `check.mjs --source infrastructure/terraform`: override files, provisioners, `removed` / `action` blocks and `data "external"` fail before anything is planned (G3).
 1. `terraform fmt -check`.
-2. For dev, sandbox and prod: `init -lockfile=readonly`, `validate`, `plan`, `show -json`. These run on a scratch copy, with a run-time override (local backend, provider skip flags) and dummy AWS variables, so no cloud credential exists anywhere (RULES.md §12.1). Local variable files (`terraform.tfvars(.json)`, `*.auto.tfvars(.json)`), local override files and state are deleted from the copy first, so the plan is always of what is committed.
+2. For dev, sandbox and prod: `init -lockfile=readonly`, `validate`, `plan`, `show -json`. These run on a scratch copy, with a run-time override (local backend, provider skip flags) and dummy AWS variables, so no cloud credential exists anywhere (RULES.md §12.1). Local variable files (`terraform.tfvars(.json)`, `*.auto.tfvars(.json)`) and state are deleted from the copy first, so a developer's real values never reach a plan. Override files never get this far: step 0 fails on any, committed or local.
 3. Trivy `config` at HIGH and CRITICAL, with no network (`--network none`, telemetry and version checks off): it uses the checks built into the pinned image. Terraform runs with `CHECKPOINT_DISABLE=1`; it needs the network only for `init` to fetch the pinned providers.
 4. `check.mjs` on the three plans.
 
@@ -47,6 +58,8 @@ Terraform and Trivy run from images pinned by tag and digest.
 `check.test.mjs` builds a minimal plan in the real `terraform show -json` shape. For each rule it applies one bad change, then asserts that rule (and only it) fails. Examples: a route on the signer table, a CIDR on the signer group, a fourth caller, a KMS endpoint in the app tier, a public IP on the signer service, open ingress, an unguarded bucket. It also runs the CLI on good, bad, malformed and missing input. CI runs these tests inside gate 6 itself, before the real plans.
 
 The "bypasses found in the post-merge review" group holds one test per way the checker as first merged could be passed while opening the signer zone. Each was reproduced with a real plan by the P1.T3.S1 graph-27 review (2026-10-13): a `dynamic` egress block, `each.value` placement, a look-alike tag, a security-group attachment, VPN route propagation, a non-S3 gateway endpoint, a third-party PrivateLink endpoint, an autoscaling group, an untraceable egress, a `try()` key, the default group, a split `/1` range, a route or rule read off another resource (one hop), a rule with no instance under the example inputs, a second service running the signer's task definition, a provisioner, and a CloudFormation stack. The adversarial refuter's real mutated plans were re-run through the tightened checker: of its 31 bypasses, 29 now exit 1, one never produced a plan (a Cloud Control route; G3 now bans the type) and one is the known limit above. Every one of them passed the merged checker; every one is blocked now.
+
+The "second-round bypasses" group holds the cases the node-7 re-review (2026-10-14) found against the first fix, which is when gate 6 moved to the approved-type allowlist and the source scan: an unapproved type or data source, a module called with `count`, Terraform actions, an edge association onto the signer table, a hard-coded ID beside a reference, `try(each.value, …)`, a key computed from another attribute, an ECS service wearing a caller's group, a duplicated caller service, a task definition reached through a local, an extra dynamic block beside a static one, a block with no instance, and public `/8` ingress. The "source scan" group checks each hidden construct and the `--source` CLI. Each new test fails on both earlier checkers.
 
 ## Changing a rule
 

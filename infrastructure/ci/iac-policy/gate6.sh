@@ -2,6 +2,8 @@
 # Gate 6: IaC scan (05-lld §2.4 gate 6). The same script runs in CI
 # (.github/workflows/ci.yml, job iac-scan) and on a laptop with Docker.
 #
+#   0. source scan (check.mjs --source): override files, provisioners,
+#      removed/action blocks, data "external": what a plan never shows
 #   1. terraform fmt -check over infrastructure/terraform
 #   2. for dev, sandbox and prod: init (lockfile read-only), validate, plan,
 #      show -json. Credential-free: a local-backend + skip-credentials provider
@@ -36,6 +38,10 @@ command -v docker >/dev/null || fail 'docker is required'
 command -v node >/dev/null || fail 'node is required'
 docker info >/dev/null 2>&1 || fail 'the docker daemon is not running'
 mkdir -p "$OUT"
+
+echo '── gate 6 · 0/4 source scan (what a plan cannot show)'
+node "$ROOT/infrastructure/ci/iac-policy/check.mjs" --source "$TF_SRC" ||
+  fail 'the Terraform source holds something a plan cannot show'
 
 echo '── gate 6 · 1/4 terraform fmt -check'
 docker run --rm -v "$TF_SRC:/src:ro" -w /src "$TERRAFORM_IMAGE" fmt -check -recursive -diff ||
