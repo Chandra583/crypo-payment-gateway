@@ -4,9 +4,12 @@
  * rules.spec.ts requires none on the real files and rules.mutations.spec.ts
  * proves each rule fires on a planted defect (RULES.md §8.11).
  *
- * Deny by default: every statement must match one of a closed set of fully
- * anchored shapes (`statement-shape`), and the statements whose bodies can hide
- * DDL (the role block, the Down guard, every function) are pinned by hash
+ * Deny by default: every statement, as split by `scan.ts` (which follows
+ * Postgres's quoting rules), must match one of a closed set of fully anchored
+ * shapes and act only on tables its own file creates (`statement-shape`); `$`
+ * and non-ASCII outside literals are rejected, since both are how SQL hides
+ * from a scanner. The statements whose bodies can hide DDL (the role block,
+ * the Down guard, every function) are pinned by hash and exist once
  * (`pinned`). The other rules then give a specific message for the common
  * mistakes inside the allowed shapes.
  */
@@ -135,8 +138,16 @@ const PRIV = '(?:SELECT|INSERT|UPDATE|DELETE)';
 const UP_SHAPES: readonly RegExp[] = [
   new RegExp(`^CREATE (?:UNIQUE )?INDEX ${IDENT} ON ${IDENT} \\([^()]*\\)(?: WHERE [^;]+)?$`),
   new RegExp(`^COMMENT ON COLUMN ${IDENT}\\.${IDENT} IS '(?:[^']|'')*'$`),
+  // Only these triggers exist; a generic shape let a BEFORE INSERT trigger call
+  // assert_group_balanced() and silently drop every ledger leg (round-2 N4).
   new RegExp(
-    `^CREATE TRIGGER ${IDENT} (?:BEFORE|AFTER) (?:INSERT|UPDATE|UPDATE OR DELETE|TRUNCATE) ON ${IDENT} FOR EACH (?:ROW|STATEMENT) EXECUTE FUNCTION ${IDENT}\\(\\)$`,
+    `^CREATE TRIGGER (${IDENT})_set_updated_at BEFORE UPDATE ON \\1 FOR EACH ROW EXECUTE FUNCTION set_updated_at\\(\\)$`,
+  ),
+  new RegExp(
+    `^CREATE TRIGGER (${IDENT})_immutable BEFORE UPDATE OR DELETE ON \\1 FOR EACH ROW EXECUTE FUNCTION raise_append_only\\(\\)$`,
+  ),
+  new RegExp(
+    `^CREATE TRIGGER (${IDENT})_no_truncate BEFORE TRUNCATE ON \\1 FOR EACH STATEMENT EXECUTE FUNCTION raise_append_only\\(\\)$`,
   ),
   /^CREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION assert_group_balanced\(\)$/,
   new RegExp(`^ALTER FUNCTION ${IDENT}\\(\\) SET search_path = public, pg_temp$`),
@@ -235,6 +246,26 @@ export function checkMigrations(sources: readonly MigrationSource[]): Violation[
   }
   for (const name of Object.keys(MANIFEST_28)) {
     if (!allTables.has(name)) add('registry', '*', `manifest table ${name} is never created`);
+  }
+
+  // pinned -----------------------------------------------------------------
+  // Each pinned function and the role block exist exactly once across all
+  // files: a second, identical CREATE OR REPLACE after the GD-68 ALTER resets
+  // the pin and passes every text comparison (round-2 N14).
+  const seen = new Map<string, number>();
+  for (const p of parsed) {
+    for (const s of p.up) {
+      const key = pinKey(s.text);
+      if (key !== undefined) seen.set(key, (seen.get(key) ?? 0) + 1);
+    }
+  }
+  for (const key of ['DO $role$', ...FUNCTIONS]) {
+    if (seen.get(key) !== 1)
+      add(
+        'pinned',
+        '*',
+        `${key} must be created exactly once across the migrations (found ${seen.get(key) ?? 0})`,
+      );
   }
 
   for (const p of parsed) checkFile(p, add);
@@ -410,10 +441,9 @@ function checkFile(p: ParsedMigration, add: Add): void {
         'CREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION assert_group_balanced()';
       if (!upTexts.includes(balance))
         add('append-only', f, 'missing the deferred balanced-group trigger');
-      const once = upTexts.some((s) =>
-        s.startsWith(
-          'CREATE UNIQUE INDEX ledger_entries_once_uq ON ledger_entries (event_type, source_id, account_id, direction) WHERE reversal_of IS NULL',
-        ),
+      // Exact: a narrowing WHERE (… AND posted_at < …) would switch post-once off.
+      const once = upTexts.includes(
+        'CREATE UNIQUE INDEX ledger_entries_once_uq ON ledger_entries (event_type, source_id, account_id, direction) WHERE reversal_of IS NULL',
       );
       if (!once) add('append-only', f, 'missing ledger_entries_once_uq (post-once idempotency)');
       // NaN sorts above every number and NaN <> NaN is false: without this a
@@ -459,8 +489,50 @@ function checkFile(p: ParsedMigration, add: Add): void {
 }
 
 /** Deny by default: every statement is one of the allowed shapes, and pinned ones match. */
+/** `text` with every single-quoted literal emptied: what remains is code. */
+function outsideLiterals(text: string): string {
+  return text.replace(/'(?:[^']|'')*'/g, "''");
+}
+
+/** The tables a statement acts on (CREATE TABLE excluded), or [] if it acts on none. */
+function targetsOf(s: string): string[] {
+  const sel = new RegExp(`^SELECT ensure_monthly_partitions\\('(${IDENT})'\\)$`).exec(s);
+  if (sel !== null) return [sel[1] as string];
+  const grant = new RegExp(`^GRANT [A-Z, ]+ ON (${IDENT}(?:, ${IDENT})*) TO app_rw$`).exec(s);
+  if (grant !== null) return (grant[1] as string).split(', ');
+  if (/^(GRANT USAGE ON SCHEMA|REVOKE EXECUTE ON FUNCTION|REVOKE USAGE ON SCHEMA)\b/.test(s))
+    return [];
+  const one = new RegExp(
+    `^(?:CREATE (?:UNIQUE )?INDEX ${IDENT} ON|COMMENT ON COLUMN|CREATE (?:CONSTRAINT )?TRIGGER ${IDENT} [A-Z ]+? ON|REVOKE [A-Z, ]+ ON|ALTER TABLE) (${IDENT})\\b`,
+  ).exec(s);
+  return one === null ? [] : [one[1] as string];
+}
+
 function checkShapes(p: ParsedMigration, add: Add): void {
   const f = p.file;
+  const own = new Set(p.tables.map((t) => t.name));
+  for (const s of [...p.up, ...p.down].map((x) => x.text)) {
+    if (pinKey(s) !== undefined) continue;
+    // Outside literals, `$` and non-ASCII belong only to pinned bodies: either
+    // one is how SQL hides from a scanner that reads quoting differently.
+    const code = outsideLiterals(s);
+    if (code.includes('$'))
+      add('statement-shape', f, `a dollar sign outside a pinned body: ${s.slice(0, 100)}`);
+    if (/[^\t\n\r\x20-\x7e]/.test(code))
+      add(
+        'statement-shape',
+        f,
+        `non-ASCII or a control character outside a literal: ${s.slice(0, 100)}`,
+      );
+    for (const target of targetsOf(s)) {
+      if (!own.has(target))
+        add(
+          'statement-shape',
+          f,
+          `acts on ${target}, which this file does not create: ${s.slice(0, 80)}`,
+        );
+    }
+  }
   for (const s of p.up.map((x) => x.text)) {
     const key = pinKey(s);
     if (key !== undefined) {
@@ -469,7 +541,12 @@ function checkShapes(p: ParsedMigration, add: Add): void {
         add('statement-shape', f, 'the Down guard belongs in the Down section');
       continue;
     }
-    if (s.startsWith('CREATE TABLE ') && parseCreateTable(s) !== undefined) continue;
+    if (
+      s.startsWith('CREATE TABLE ') &&
+      !s.startsWith('CREATE TABLE IF NOT EXISTS ') &&
+      parseCreateTable(s) !== undefined
+    )
+      continue;
     if (!UP_SHAPES.some((re) => re.test(s))) {
       add(
         'statement-shape',
@@ -484,6 +561,10 @@ function checkShapes(p: ParsedMigration, add: Add): void {
     if (i === 0) {
       if (key === 'DO $guard$') checkPin(f, key, s, add);
       else add('pinned', f, 'the Down section must start with the disposable-database guard');
+      return;
+    }
+    if (key !== undefined) {
+      add('pinned', f, `${key} may not appear again in the Down section`);
       return;
     }
     if (!DOWN_SHAPES.some((re) => re.test(s))) {
@@ -612,9 +693,11 @@ function checkFunctions(p: ParsedMigration, add: Add): void {
         `^ALTER FUNCTION ${name}\\([^)]*\\) SET search_path = ${PINNED_SEARCH_PATH}$`,
       ).test(t),
     );
+    // The ALTER must follow the CREATE: an ALTER before it would be overwritten.
+    const alterAt = upTexts.findIndex((t) => after.includes(t));
     const pinned =
       (inline.length === 1 && inline[0] === PINNED_SEARCH_PATH && after.length === 0) ||
-      (inline.length === 0 && after.length === 1);
+      (inline.length === 0 && after.length === 1 && alterAt > upTexts.indexOf(s));
     if (!pinned)
       add(
         'functions',

@@ -13,7 +13,14 @@ export interface Statement {
   readonly line: number;
 }
 
-const DOLLAR_TAG = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/;
+/**
+ * Postgres's lexer rules, so the scanner never disagrees with the server about
+ * where a quoted body starts (the P1.T5 round-2 verifier smuggled SQL through
+ * `ident$q$`, an identifier to Postgres, and through a `$é$` tag):
+ * a dollar tag may use letters beyond ASCII, and `$` continues an identifier.
+ */
+const DOLLAR_TAG = /^\$([A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/u;
+const IDENT_CHAR = /[A-Za-z0-9_$\u0080-\uffff]$/u;
 
 /** Splits `sql` into statements at top-level semicolons. */
 export function splitStatements(sql: string): Statement[] {
@@ -80,7 +87,7 @@ export function splitStatements(sql: string): Statement[] {
       }
       buf += sql.slice(i, j + 1);
       i = j + 1;
-    } else if (ch === '$' && DOLLAR_TAG.test(sql.slice(i))) {
+    } else if (ch === '$' && !IDENT_CHAR.test(buf) && DOLLAR_TAG.test(sql.slice(i))) {
       mark();
       const tag = (DOLLAR_TAG.exec(sql.slice(i)) as RegExpExecArray)[0];
       const end = sql.indexOf(tag, i + tag.length);

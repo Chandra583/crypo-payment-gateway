@@ -75,10 +75,13 @@ ALTER FUNCTION assert_group_balanced() SET search_path = public, pg_temp;
 -- reverting is for local and CI databases only (04-lld §7.4).
 DO $guard$
 BEGIN
-  IF coalesce(shobj_description(
-       (SELECT oid FROM pg_database WHERE datname = current_database()), 'pg_database'), '')
+  -- Catalogs qualified: an unqualified name resolves pg_temp first, so a temp
+  -- table called pg_database could otherwise fake the marker.
+  IF coalesce(pg_catalog.shobj_description(
+       (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()),
+       'pg_database'), '')
      <> 'gateway-disposable' THEN
-    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', current_database();
+    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', pg_catalog.current_database();
   END IF;
 END
 $guard$;

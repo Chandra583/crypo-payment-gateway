@@ -83,6 +83,36 @@ describe('balanced groups (04-lld §3.4 invariant 1)', () => {
     expect(outcome).toContain('unbalanced ledger group');
   });
 
+  it('a crypto-only group is checked too (no fiat leg to trip the check)', async () => {
+    const g = newGroup();
+    const outcome = await commitOutcome(app, async () => {
+      await insertLeg(app, { group: g, account: acct.cryptoA, direction: 'debit', base: '100' });
+      await insertLeg(app, { group: g, account: acct.cryptoB, direction: 'credit', base: '1' });
+    });
+    expect(outcome).toContain(`unbalanced ledger group ${g}`);
+    expect(await legCount(g)).toBe(0);
+  });
+
+  it('NaN on both sides cannot balance an unbalanced group (the refuter attack, end to end)', async () => {
+    const g = newGroup();
+    await inRolledBackTxn(app, async () => {
+      await insertLeg(app, { group: g, account: acct.cryptoA, direction: 'debit', base: '100' });
+      await insertLeg(app, { group: g, account: acct.cryptoB, direction: 'credit', base: '1' });
+      expect(
+        await sqlState(
+          insertLeg(app, {
+            group: g,
+            account: acct.cryptoA,
+            direction: 'debit',
+            base: 'NaN',
+            eventType: 'nan_d',
+          }),
+        ),
+      ).toBe('23514');
+    });
+    expect(await legCount(g)).toBe(0);
+  });
+
   it('a balanced two-unit group commits (uint256-scale crypto amounts)', async () => {
     const g = newGroup();
     const big = '115792089237316195423570985008687907853269984665640564039457584007913129639935';

@@ -11,12 +11,12 @@
 -- NOLOGIN: services log in as their own login roles that are granted app_rw.
 DO $role$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'app_rw') THEN
     CREATE ROLE app_rw NOLOGIN;
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw'
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'app_rw'
              AND (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
-     OR EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member
+     OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid = m.member
                 WHERE r.rolname = 'app_rw') THEN
     RAISE EXCEPTION 'role app_rw exists with LOGIN, elevated attributes or role memberships; refusing to grant to it';
   END IF;
@@ -61,6 +61,7 @@ CREATE FUNCTION ensure_monthly_partitions(
   LANGUAGE plpgsql
   SET search_path = public, pg_temp
   SET TimeZone = 'UTC'
+  SET DateStyle = 'ISO, YMD'
 AS $fn$
 DECLARE
   parent_schema text;
@@ -101,7 +102,7 @@ BEGIN
           IS DISTINCT FROM format('FOR VALUES FROM (%L) TO (%L)',
             to_char(month_start, 'YYYY-MM-DD') || ' 00:00:00+00',
             to_char((month_start + interval '1 month')::date, 'YYYY-MM-DD') || ' 00:00:00+00') THEN
-      -- Bounds render in UTC here (SET TimeZone above), as they were created.
+      -- Bounds render in UTC and ISO here (SET TimeZone, DateStyle above), as created.
       RAISE EXCEPTION 'ensure_monthly_partitions: %.% does not cover exactly its month',
         parent_schema, part_name;
     END IF;
@@ -268,10 +269,13 @@ GRANT SELECT, INSERT ON tos_acceptances TO app_rw;
 -- reverting is for local and CI databases only (04-lld §7.4).
 DO $guard$
 BEGIN
-  IF coalesce(shobj_description(
-       (SELECT oid FROM pg_database WHERE datname = current_database()), 'pg_database'), '')
+  -- Catalogs qualified: an unqualified name resolves pg_temp first, so a temp
+  -- table called pg_database could otherwise fake the marker.
+  IF coalesce(pg_catalog.shobj_description(
+       (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()),
+       'pg_database'), '')
      <> 'gateway-disposable' THEN
-    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', current_database();
+    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', pg_catalog.current_database();
   END IF;
 END
 $guard$;

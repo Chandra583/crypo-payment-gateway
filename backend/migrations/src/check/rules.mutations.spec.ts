@@ -11,7 +11,7 @@ import { loadMigrationSources } from './load.js';
 const PIN = 'ALTER FUNCTION assert_group_balanced() SET search_path = public, pg_temp;';
 const REVOKE = 'REVOKE UPDATE, DELETE, TRUNCATE ON ledger_entries FROM app_rw;   -- role-level';
 const GUARD =
-  "DO $guard$\nBEGIN\n  IF coalesce(shobj_description(\n       (SELECT oid FROM pg_database WHERE datname = current_database()), 'pg_database'), '')\n     <> 'gateway-disposable' THEN\n    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', current_database();\n  END IF;\nEND\n$guard$;\n";
+  "DO $guard$\nBEGIN\n  -- Catalogs qualified: an unqualified name resolves pg_temp first, so a temp\n  -- table called pg_database could otherwise fake the marker.\n  IF coalesce(pg_catalog.shobj_description(\n       (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()),\n       'pg_database'), '')\n     <> 'gateway-disposable' THEN\n    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', pg_catalog.current_database();\n  END IF;\nEND\n$guard$;\n";
 
 interface Mutation {
   readonly name: string;
@@ -424,6 +424,83 @@ const M: readonly Mutation[] = [
     replace:
       'CREATE INDEX events_app_created_ix ON events (app_id, created_at DESC);\nDO $x$ BEGIN PERFORM 1; END $x$;',
     rule: 'pinned',
+  },
+  // --- Round-2 verifier bypasses of the deny-by-default rules (all caught now).
+  {
+    name: 'N1a: SQL smuggled past the scanner through an identifier ending in $q$',
+    file: '004_events_outbox.sql',
+    find: '  PRIMARY KEY (api_key_id, method, path, idempotency_key)\n);\n',
+    replace:
+      "  PRIMARY KEY (api_key_id, method, path, idempotency_key),\n  CONSTRAINT idem_x$q$ CHECK (true) /* ' */\n);\nGRANT UPDATE, DELETE ON ledger_entries TO app_rw;\nALTER TABLE ledger_entries DISABLE TRIGGER ledger_entries_immutable;\nALTER FUNCTION assert_group_balanced() RESET search_path;\nSELECT * FROM (/* ' */ SELECT 1 AS idem_y$q$);\n",
+    rule: 'statement-shape',
+  },
+  {
+    name: 'N1b: the balance trigger re-created WHEN (NEW.asset_id IS NULL) through the same smuggle',
+    file: '004_events_outbox.sql',
+    find: '  PRIMARY KEY (api_key_id, method, path, idempotency_key)\n);\n',
+    replace:
+      "  PRIMARY KEY (api_key_id, method, path, idempotency_key),\n  CONSTRAINT idem_x$q$ CHECK (true) /* ' */\n);\nDROP TRIGGER ledger_balance_chk ON ledger_entries;\nCREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries\n  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.asset_id IS NULL) EXECUTE FUNCTION assert_group_balanced();\nSELECT * FROM (/* ' */ SELECT 1 AS idem_y$q$);\n",
+    rule: 'statement-shape',
+  },
+  {
+    name: 'N14: the pinned balance function repeated after the GD-68 ALTER (resets the pin)',
+    file: '003_ledger.sql',
+    find: `${PIN}\n`,
+    replace: `${PIN}\nCREATE OR REPLACE FUNCTION assert_group_balanced() RETURNS trigger AS $$\nBEGIN\n  IF EXISTS (\n    SELECT 1 FROM ledger_entries\n    WHERE txn_group_id = NEW.txn_group_id\n    GROUP BY COALESCE(asset_id,'USD')\n    HAVING SUM(CASE direction WHEN 'debit'  THEN COALESCE(amount_minor, amount_base) ELSE 0 END)\n        <> SUM(CASE direction WHEN 'credit' THEN COALESCE(amount_minor, amount_base) ELSE 0 END)\n  ) THEN RAISE EXCEPTION 'unbalanced ledger group %', NEW.txn_group_id;\n  END IF;\n  RETURN NULL;\nEND $$ LANGUAGE plpgsql;\n`,
+    rule: 'pinned',
+  },
+  {
+    name: 'N37: required ledger triggers wrapped in a non-ASCII dollar-quoted string',
+    file: '003_ledger.sql',
+    find: 'GRANT SELECT, INSERT ON ledger_entries TO app_rw;\n-- Append-only enforcement (D §2.7 verbatim, plus the TRUNCATE trigger):\nREVOKE UPDATE, DELETE, TRUNCATE ON ledger_entries FROM app_rw;   -- role-level\nCREATE TRIGGER ledger_entries_immutable BEFORE UPDATE OR DELETE ON ledger_entries\n  FOR EACH ROW EXECUTE FUNCTION raise_append_only();             -- belt + suspenders\nCREATE TRIGGER ledger_entries_no_truncate BEFORE TRUNCATE ON ledger_entries\n  FOR EACH STATEMENT EXECUTE FUNCTION raise_append_only();\n',
+    replace:
+      'GRANT SELECT, INSERT ON ledger_entries TO app_rw;\nCREATE INDEX ledger_entries_x_ix ON ledger_entries (description) WHERE description <> $é$;\n-- Append-only enforcement (D §2.7 verbatim, plus the TRUNCATE trigger):\nREVOKE UPDATE, DELETE, TRUNCATE ON ledger_entries FROM app_rw;   -- role-level\nCREATE TRIGGER ledger_entries_immutable BEFORE UPDATE OR DELETE ON ledger_entries\n  FOR EACH ROW EXECUTE FUNCTION raise_append_only();\nCREATE TRIGGER ledger_entries_no_truncate BEFORE TRUNCATE ON ledger_entries\n  FOR EACH STATEMENT EXECUTE FUNCTION raise_append_only();\nCREATE INDEX ledger_entries_y_ix ON ledger_entries (event_type) WHERE true $é$;\n',
+    rule: 'statement-shape',
+  },
+  {
+    name: 'N2: the post-once index narrowed by an extra WHERE term',
+    file: '003_ledger.sql',
+    find: '  WHERE reversal_of IS NULL;',
+    replace: "  WHERE reversal_of IS NULL AND posted_at < '2000-01-01';",
+    rule: 'append-only',
+  },
+  {
+    name: 'N4: a BEFORE INSERT trigger calling assert_group_balanced (drops every leg)',
+    file: '003_ledger.sql',
+    find: `${PIN}\n`,
+    replace: `${PIN}\nCREATE TRIGGER ledger_entries_drop BEFORE INSERT ON ledger_entries FOR EACH ROW EXECUTE FUNCTION assert_group_balanced();\n`,
+    rule: 'statement-shape',
+  },
+  {
+    name: 'N26: a trigger on a table another migration creates',
+    file: '004_events_outbox.sql',
+    find: 'CREATE INDEX idempotency_keys_purge_ix ON idempotency_keys (expires_at);\n',
+    replace:
+      'CREATE INDEX idempotency_keys_purge_ix ON idempotency_keys (expires_at);\nCREATE TRIGGER ledger_entries_set_updated_at BEFORE UPDATE ON ledger_entries FOR EACH ROW EXECUTE FUNCTION set_updated_at();\n',
+    rule: 'statement-shape',
+  },
+  {
+    name: 'CREATE TABLE IF NOT EXISTS (would silently keep a different existing table)',
+    file: '004_events_outbox.sql',
+    find: 'CREATE TABLE idempotency_keys (',
+    replace: 'CREATE TABLE IF NOT EXISTS idempotency_keys (',
+    rule: 'statement-shape',
+  },
+  {
+    name: 'a second copy of the role block',
+    file: '004_events_outbox.sql',
+    find: 'CREATE INDEX idempotency_keys_purge_ix ON idempotency_keys (expires_at);\n',
+    replace:
+      'CREATE INDEX idempotency_keys_purge_ix ON idempotency_keys (expires_at);\nDO $role$\nBEGIN\n  PERFORM 1;\nEND\n$role$;\n',
+    rule: 'pinned',
+  },
+  {
+    name: 'the GD-68 ALTER placed before the function it pins (the CREATE would overwrite it)',
+    file: '003_ledger.sql',
+    find: "-- Balance invariant (D §3.4 verbatim): per txn_group_id and per unit, debits\n-- equal credits, checked at COMMIT.\nCREATE OR REPLACE FUNCTION assert_group_balanced() RETURNS trigger AS $$\nBEGIN\n  IF EXISTS (\n    SELECT 1 FROM ledger_entries\n    WHERE txn_group_id = NEW.txn_group_id\n    GROUP BY COALESCE(asset_id,'USD')\n    HAVING SUM(CASE direction WHEN 'debit'  THEN COALESCE(amount_minor, amount_base) ELSE 0 END)\n        <> SUM(CASE direction WHEN 'credit' THEN COALESCE(amount_minor, amount_base) ELSE 0 END)\n  ) THEN RAISE EXCEPTION 'unbalanced ledger group %', NEW.txn_group_id;\n  END IF;\n  RETURN NULL;\nEND $$ LANGUAGE plpgsql;\nCREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries\n  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION assert_group_balanced();\n-- GD-68 (ruled 2026-10-14): without this pin the check above reads whatever\n-- `ledger_entries` the inserting session resolves first, and a temp table of\n-- that name makes every group look balanced.\nALTER FUNCTION assert_group_balanced() SET search_path = public, pg_temp;\n",
+    replace:
+      "ALTER FUNCTION assert_group_balanced() SET search_path = public, pg_temp;\n-- Balance invariant (D §3.4 verbatim): per txn_group_id and per unit, debits\n-- equal credits, checked at COMMIT.\nCREATE OR REPLACE FUNCTION assert_group_balanced() RETURNS trigger AS $$\nBEGIN\n  IF EXISTS (\n    SELECT 1 FROM ledger_entries\n    WHERE txn_group_id = NEW.txn_group_id\n    GROUP BY COALESCE(asset_id,'USD')\n    HAVING SUM(CASE direction WHEN 'debit'  THEN COALESCE(amount_minor, amount_base) ELSE 0 END)\n        <> SUM(CASE direction WHEN 'credit' THEN COALESCE(amount_minor, amount_base) ELSE 0 END)\n  ) THEN RAISE EXCEPTION 'unbalanced ledger group %', NEW.txn_group_id;\n  END IF;\n  RETURN NULL;\nEND $$ LANGUAGE plpgsql;\nCREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries\n  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION assert_group_balanced();\n-- GD-68 (ruled 2026-10-14): without this pin the check above reads whatever\n-- `ledger_entries` the inserting session resolves first, and a temp table of\n-- that name makes every group look balanced.\n",
+    rule: 'functions',
   },
 ];
 

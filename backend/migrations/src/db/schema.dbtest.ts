@@ -324,6 +324,18 @@ describe('monthly partitions (RULES.md §6.8)', () => {
     });
   });
 
+  it('keeps working under any session DateStyle (the upkeep job may run with another default)', async () => {
+    for (const style of ['SQL, DMY', 'Postgres, MDY', 'German']) {
+      await rolledBack(async () => {
+        await c.query('SELECT set_config($1, $2, true)', ['DateStyle', style]);
+        const r = await c.query<{ n: number }>(
+          `SELECT ensure_monthly_partitions('chain_txs') AS n`,
+        );
+        expect(r.rows[0]?.n).toBe(0);
+      });
+    }
+  });
+
   it('refuses bad input instead of guessing', async () => {
     await rolledBack(async () => {
       expect(

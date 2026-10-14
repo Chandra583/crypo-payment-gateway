@@ -57,19 +57,13 @@ const FINGERPRINT_SQL = `
   ORDER BY 1`;
 
 /**
- * The catalog as sorted text. Partition names and bounds carry the month the
- * migration ran in; they are normalised so a run that straddles a UTC month
- * boundary compares equal (the window itself is tested in schema.dbtest.ts).
+ * The catalog as sorted text. Partition names carry the month the migration
+ * ran in; they are normalised so a run that straddles a UTC month boundary
+ * compares equal (the window and the bounds are tested in schema.dbtest.ts).
  */
 async function fingerprint(c: Client): Promise<string[]> {
   const result = await c.query<{ item: string }>(FINGERPRINT_SQL);
-  return result.rows
-    .map((r) =>
-      r.item
-        .replace(/_p[0-9]{6}/g, '_pYYYYMM')
-        .replace(/'[0-9]{4}-[0-9]{2}-01 00:00:00\+00'/g, "'MONTH'"),
-    )
-    .sort();
+  return result.rows.map((r) => r.item.replace(/_p[0-9]{6}/g, '_pYYYYMM')).sort();
 }
 
 describe('migration lifecycle (graph 19 node 5)', () => {
@@ -161,6 +155,30 @@ describe('migration lifecycle (graph 19 node 5)', () => {
           `SELECT count(*)::text AS n FROM pg_tables WHERE schemaname = 'public' AND tablename = 'ledger_entries'`,
         );
         expect(tables.rows[0]?.n).toBe('1');
+        // A temp table named pg_database cannot fake the marker: the guard reads
+        // pg_catalog explicitly (unqualified names resolve pg_temp first).
+        await inRolledBackTxn(c, async () => {
+          await c.query(`COMMENT ON DATABASE postgres IS 'gateway-disposable'`);
+          await c.query(
+            `CREATE TEMP TABLE pg_database AS
+               SELECT oid, pg_catalog.current_database()::name AS datname
+                 FROM pg_catalog.pg_database WHERE datname = 'postgres'`,
+          );
+          // Positive control: the shadow does fool an unqualified read of the marker.
+          await c.query(
+            `DO $$ BEGIN
+               IF coalesce(shobj_description((SELECT oid FROM pg_database WHERE datname = current_database()), 'pg_database'), '')
+                  <> 'gateway-disposable' THEN RAISE EXCEPTION 'shadow did not take effect'; END IF;
+             END $$`,
+          );
+          const down004 = parseMigration(
+            loadMigrationSources().find((x) => x.file === '004_events_outbox.sql') ?? {
+              file: '',
+              content: '',
+            },
+          ).downSql;
+          expect(await errorMessage(c.query(down004 ?? ''))).toMatch(/not marked disposable/);
+        });
       });
     } finally {
       await setMarker(true);

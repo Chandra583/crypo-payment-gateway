@@ -74,8 +74,8 @@ export async function isDisposableDatabase(databaseUrl: string): Promise<boolean
   await client.connect();
   try {
     const result = await client.query<{ marker: string | null }>(
-      `SELECT shobj_description(d.oid, 'pg_database') AS marker
-         FROM pg_database d WHERE d.datname = current_database()`,
+      `SELECT pg_catalog.shobj_description(d.oid, 'pg_database') AS marker
+         FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()`,
     );
     return result.rows[0]?.marker === DISPOSABLE_DATABASE_MARKER;
   } finally {

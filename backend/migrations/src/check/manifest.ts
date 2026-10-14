@@ -195,11 +195,11 @@ export const PINNED_SEARCH_PATH = 'public, pg_temp';
  * mismatch message prints the new value.
  */
 export const PINNED_STATEMENTS: Readonly<Record<string, string>> = {
-  'DO $role$': '053485e6207b8d11',
-  'DO $guard$': '2520c2e43167f345',
+  'DO $role$': '11cfe10c31a937d5',
+  'DO $guard$': '91e65e915ab6ffcf',
   set_updated_at: 'ce5665e3231b25f6',
   raise_append_only: '994e36e27b3533b2',
-  ensure_monthly_partitions: '4995ba843594f6d8',
+  ensure_monthly_partitions: '4c9523d116bd0efa',
   assert_group_balanced: '2c362941e7f81171',
 };
 
