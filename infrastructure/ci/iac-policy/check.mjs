@@ -18,39 +18,43 @@
  *       is not the one we think it is);
  *   S2  a route out of the signer zone: any aws_route on a signer route table,
  *       an inline route or VPN route propagation on one, anything else
- *       attached to one (only the S3 gateway endpoint may be), or a signer
- *       subnet left on the main table;
+ *       attached to one (only the S3 gateway endpoint may be), a gateway or
+ *       non-signer subnet associated with one, an association whose route
+ *       table cannot be traced, or a signer subnet left on the main table;
  *   S3  a public IP on a signer subnet, or anything other than the signer, its
  *       route-table association and the allowed interface endpoints (KMS, ECR
- *       api/dkr, Logs) placed in one; or a placement block the plan's
- *       configuration does not show (a `dynamic` block), which cannot be traced;
+ *       api/dkr, Logs) placed in one;
  *   S4  signer security-group drift: inbound from anything but the api,
  *       sweeper and payout groups; outbound to anything but the endpoints
  *       group (443), Postgres (5432) or the S3 gateway endpoint (443); any CIDR
  *       rule, inline or dynamic rule, or legacy aws_security_group_rule on it;
- *       any other group allowed to reach it; a duplicated caller, endpoints or
- *       Postgres group (a look-alike tag); or one of those groups attached to
- *       something that is not its own kind of resource;
+ *       any other group allowed to reach it (inline egress included); a
+ *       duplicated caller, endpoints or Postgres group (a look-alike tag); one
+ *       of those groups attached to something that is not its own kind of
+ *       resource; a caller group picked out for an ECS service that is not that
+ *       caller; or two ECS services tagged as the same caller;
  *   S5  no KMS interface endpoint, with private DNS, inside the signer subnets;
  *   S6  the signer ECS service missing, duplicated, outside the signer subnets,
  *       on another group, or given a public IP; the signer group used by
- *       anything else; or ANY other reference, through any attribute, to a
- *       signer subnet, group, route table or task definition (a catch-all: a
- *       second service running the signer's task definition fails here);
- *   S7  a resource block with no instance in the plan (no rule could check
- *       it), or one that touches the signer zone with a count/for_each an input
- *       chooses: gate 6 plans with the example inputs, so real inputs would
- *       create what it never saw;
- *   G1  any ingress rule from public address space, on any group including the
- *       VPC default group: only RFC 1918, RFC 6598 and IPv6 ULA ranges may be
- *       CIDR sources (the "open-SG regression");
+ *       anything else; any ECS service whose task_definition cannot be traced;
+ *       or ANY other reference, through any attribute, to a signer subnet,
+ *       group, route table or task definition (a catch-all: a second service
+ *       running the signer's task definition fails here);
+ *   S7  a resource block with no instance in any environment's plan (no rule
+ *       could check it), or one that touches the signer zone with a
+ *       count/for_each an input chooses: gate 6 plans with the example inputs,
+ *       so real inputs would create what it never saw;
+ *   G1  any ingress rule from public address space, or from a CIDR unknown at
+ *       plan time, on any group including the VPC default group: only RFC
+ *       1918, RFC 6598 and IPv6 ULA ranges may be CIDR sources (the "open-SG
+ *       regression");
  *   G2  an S3 bucket without a full public-access block, or with a public ACL
  *       (the "public-S3 regression");
  *   G3  anything the plan cannot show: provisioners, Terraform actions, a
- *       module called with count/for_each, a nested block the plan holds more
- *       times than the configuration declares (a `dynamic` block); and, with
- *       --source, override files, `removed` blocks, actions and
- *       data "external" in the Terraform source.
+ *       module called with count/for_each or from outside the repository; and,
+ *       with --source, override files, `dynamic` blocks (left out of the plan's
+ *       configuration, so their links cannot be traced), provisioners (also in
+ *       `removed` blocks), actions and data "external" in the source.
  *
  * Resource IDs are "known after apply" at plan time, so links between
  * resources are resolved through the plan's `configuration` references:
@@ -68,8 +72,11 @@
  *     lookup (`var.groups[each.value]`), the plan cannot say which instance
  *     gets which group, so a caller group given to one extra service is not
  *     caught; the signer's mTLS caller check (02-lld §9) is the second layer;
- *   - a value that flows through a `local` inside try()/coalesce() beside a
- *     link the checker can trace is not seen;
+ *   - a value that flows through a `local` (inside try(), coalesce(),
+ *     merge(), concat() …) beside a link the checker can trace is not seen;
+ *   - a CIDR or count that comes from a root input is checked at its
+ *     terraform.tfvars.example value only; the real values are reviewed with
+ *     the environment;
  *   - an ingress prefix list passed in as an input (the CloudFront
  *     origin-facing list) is trusted as reviewed configuration.
  *
@@ -115,6 +122,9 @@ const SG_RULE_TYPES = new Set([
   'aws_vpc_security_group_egress_rule',
 ]);
 const RULE_TYPES = new Set([...SG_RULE_TYPES, 'aws_security_group_rule']);
+// Aurora types and several attributes below (vpc_zone_identifier,
+// client_subnets, security_group_id on an attachment) belong to types T1 does
+// not approve today; they stay so that approving one later is covered.
 const DB_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster', 'aws_rds_cluster_instance']);
 
 /**
@@ -413,7 +423,9 @@ function resolveAttr(model, r, path) {
     res.unresolved.push(`${refs.join(', ')} (resolves to no resource)`);
   }
   const attr = path[path.length - 1];
-  if (LINK_TYPE[attr] && attr !== 'bucket') {
+  // `bucket` and `task_definition` legitimately take known names (a bucket
+  // name, a task family); every other link is an ID unknown at plan time.
+  if (LINK_TYPE[attr] && attr !== 'bucket' && attr !== 'task_definition') {
     const planned = valueAt(r.values, path);
     const known = (Array.isArray(planned) ? planned : [planned]).filter(
       (v) => typeof v === 'string' && v !== '',
@@ -431,32 +443,6 @@ function resolveAttr(model, r, path) {
     }
   }
   return { ...res, literal: false };
-}
-
-/**
- * Paths where the plan holds more nested blocks than the configuration
- * declares: the mark of a `dynamic` block. An attribute set as a list
- * expression (not blocks) cannot be counted and is left to the other rules.
- */
-function hiddenBlocks(values, expressions, prefix = []) {
-  const out = [];
-  if (!values || typeof values !== 'object') return out;
-  for (const [key, planned] of Object.entries(values)) {
-    if (!Array.isArray(planned) || planned.length === 0) continue;
-    if (!planned.every((b) => b && typeof b === 'object' && !Array.isArray(b))) continue;
-    const declared = expressions?.[key];
-    if (declared === undefined) {
-      out.push([...prefix, key]);
-      continue;
-    }
-    if (!Array.isArray(declared)) continue;
-    if (declared.length < planned.length) {
-      out.push([...prefix, key]);
-      continue;
-    }
-    planned.forEach((b, i) => out.push(...hiddenBlocks(b, declared[i], [...prefix, key, i])));
-  }
-  return out;
 }
 
 /** The planned value at an attribute path (undefined when unknown at plan time). */
@@ -478,6 +464,22 @@ const tag = (r, k) => r.values.tags?.[k] ?? r.values.tags_all?.[k];
 const ofType = (model, t) => model.resources.filter((r) => r.type === t);
 
 // ── Rules ────────────────────────────────────────────────────────────────────
+
+/**
+ * Runs every rule over several plans of the same configuration (one per
+ * environment). A finding marked everyPlan (a block with no instance) is kept
+ * only if every plan reports it. Returns one findings list per plan.
+ */
+export function checkPlans(models) {
+  const all = models.map((m) => checkPlan(m));
+  const key = (f) => `${f.rule}|${f.address}`;
+  const inEvery = (f) => all.every((list) => list.some((g) => g.everyPlan && key(g) === key(f)));
+  return all.map((list) =>
+    list
+      .filter((f) => !f.everyPlan || inEvery(f))
+      .map(({ rule, address, detail }) => ({ rule, address, detail })),
+  );
+}
 
 /** Runs every rule over one indexed plan. Returns [{ rule, address, detail }]. */
 export function checkPlan(model) {
@@ -563,6 +565,14 @@ export function checkPlan(model) {
           'module called with count/for_each; links inside module instances cannot be traced',
         );
       }
+      // A registry or git module is fetched at init and never source-scanned.
+      if (!/^\.\.?\//.test(String(call.source ?? ''))) {
+        fail(
+          'G3',
+          at(`module.${name}`),
+          `module source ${call.source ?? '(none)'} is not a local path; only reviewed, source-scanned modules may be used`,
+        );
+      }
     }
     const actions = mod.config.actions;
     if (actions && (Array.isArray(actions) ? actions.length : Object.keys(actions).length) > 0) {
@@ -574,19 +584,8 @@ export function checkPlan(model) {
     }
   }
 
-  // G3 — `terraform show -json` leaves `dynamic` blocks out of the
-  // configuration, so every reference inside one is invisible to the rules.
-  // A nested block that the plan holds more times than the configuration
-  // declares (at any depth, beside static ones too) cannot be traced.
-  for (const r of model.resources) {
-    for (const path of hiddenBlocks(r.values, configOf(model, r)?.expressions)) {
-      fail(
-        'G3',
-        r.address,
-        `${path.join('.')} appears in the plan more often than in the configuration (a dynamic block); its links cannot be traced`,
-      );
-    }
-  }
+  // `dynamic` blocks are left out of the plan's configuration, so their links
+  // cannot be traced; the source scan (scanSource) bans them outright.
 
   // S2 — no route out. The signer route tables are those tagged Zone=signer
   // and those the signer subnets are associated with.
@@ -600,9 +599,24 @@ export function checkPlan(model) {
     subnets: resolveAttr(model, assoc, ['subnet_id']),
     tables: resolveAttr(model, assoc, ['route_table_id']),
   }));
+  const isEdge = (assoc) =>
+    Boolean(assoc.values.gateway_id) ||
+    expressionAt(configOf(model, assoc), ['gateway_id']) !== undefined;
+  const coveredSignerSubnets = new Set();
   let signerAssociations = 0;
   for (const { assoc, subnets, tables } of associations) {
-    if (subnets.unresolved.length > 0 || (subnets.literal && !assoc.values.gateway_id)) {
+    // Every association's route table must be traced: a hard-coded one could
+    // be the signer table.
+    if (tables.unresolved.length > 0 || tables.resources.size === 0) {
+      fail(
+        'S2',
+        assoc.address,
+        `route table cannot be traced (${tables.unresolved.join('; ') || 'not a reference'}); cannot prove it is not the signer table`,
+      );
+      continue;
+    }
+    if (isEdge(assoc)) continue; // a gateway association: checked below
+    if (subnets.unresolved.length > 0 || subnets.literal) {
       fail(
         'S2',
         assoc.address,
@@ -610,29 +624,36 @@ export function checkPlan(model) {
       );
       continue;
     }
-    if (![...subnets.resources.keys()].some((a) => signerSubnets.has(a))) continue;
+    const hits = [...subnets.resources.keys()].filter((a) => signerSubnets.has(a));
+    if (hits.length === 0) continue;
     signerAssociations += 1;
-    if (tables.unresolved.length > 0 || tables.resources.size === 0) {
-      fail('S2', assoc.address, 'signer subnet association: route table cannot be resolved');
-      continue;
-    }
+    for (const a of hits) coveredSignerSubnets.add(a);
     for (const a of tables.resources.keys()) signerRouteTables.add(a);
   }
   // A signer route table may be associated with signer subnets only: an edge
-  // (gateway) association or a non-signer subnet on it changes what it is.
+  // (gateway) association (it has no subnet) or a non-signer subnet on it
+  // changes what it is.
   for (const { assoc, subnets, tables } of associations) {
     if (![...tables.resources.keys()].some((a) => signerRouteTables.has(a))) continue;
     const subnetAddrs = [...subnets.resources.keys()];
-    if (
-      assoc.values.gateway_id ||
-      expressionAt(configOf(model, assoc), ['gateway_id']) !== undefined ||
-      subnetAddrs.length === 0 ||
-      !subnetAddrs.every((a) => signerSubnets.has(a))
-    ) {
+    if (subnetAddrs.length === 0 || !subnetAddrs.every((a) => signerSubnets.has(a))) {
       fail(
         'S2',
         assoc.address,
         'associates the signer route table with something other than a signer subnet (a gateway or another subnet)',
+      );
+    }
+  }
+  // Both counts matter: the distinct subnets covered (two instances that both
+  // name signer[0], count.index forgotten, leave signer[1] uncovered) and the
+  // number of instances (signer[count.index] resolves to every subnet, so one
+  // instance alone would look like full coverage).
+  for (const a of signerSubnets) {
+    if (!coveredSignerSubnets.has(a)) {
+      fail(
+        'S2',
+        a,
+        'signer subnet has no explicit route-table association; it would use the main route table',
       );
     }
   }
@@ -766,6 +787,8 @@ export function checkPlan(model) {
       }
     }
   }
+  // aws_security_group_rule is not an approved type today (T1 fails it first);
+  // this stays so that approving it later does not open the signer group.
   for (const rule of ofType(model, 'aws_security_group_rule')) {
     // Legacy rules are banned near the signer: on its group, or pointing at it.
     for (const attr of ['security_group_id', 'source_security_group_id']) {
@@ -942,6 +965,7 @@ export function checkPlan(model) {
     endpoints: (r) => allowedSignerEndpoint(r),
     postgres: (r) => DB_TYPES.has(r.type),
   };
+  const isGroup = (r) => r.type === 'aws_security_group' || r.type === 'aws_default_security_group';
   for (const r of model.resources) {
     if (signerEcsAddrs.has(r.address) || RULE_TYPES.has(r.type)) continue; // S6 above; S4
     for (const path of pathsFor(model, r, SG_ATTRS)) {
@@ -952,6 +976,20 @@ export function checkPlan(model) {
           r.address,
           `${path.join('.')} cannot be traced to a group; cannot prove it is not the signer group`,
         );
+        continue;
+      }
+      // An inline rule block on a group is a rule, not something wearing the
+      // group: ingress from the signer is the signer reaching out (its own
+      // egress rules govern that), egress to it is a path only callers may have.
+      if (isGroup(r) && (path[0] === 'ingress' || path[0] === 'egress')) {
+        const toSigner = [...res.resources.keys()].some((a) => signerSgs.has(a));
+        if (path[0] === 'egress' && toSigner && !SIGNER_CALLERS.includes(tag(r, 'Service'))) {
+          fail(
+            'S4',
+            r.address,
+            `inline egress lets ${tag(r, 'Service') ?? 'an unnamed group'} reach the signer; only ${SIGNER_CALLERS.join(', ')} may`,
+          );
+        }
         continue;
       }
       for (const a of res.resources.keys()) {
@@ -965,11 +1003,21 @@ export function checkPlan(model) {
         const role = protectedGroups.get(a);
         // A caller group resolved unambiguously must be worn by that caller's
         // own service (its Service tag), not just any ECS service.
+        // Ambiguous only when the whole block of groups resolved (a map
+        // lookup such as var.groups[each.value]); a caller group picked out
+        // on its own, beside other groups or not, is checked.
+        const group = model.byAddress.get(a);
+        const wholeBlock = model.resources
+          .filter((g) => baseAddress(g) === baseAddress(group))
+          .every((g) => res.resources.has(g.address));
+        const picked =
+          !wholeBlock ||
+          model.resources.filter((g) => baseAddress(g) === baseAddress(group)).length === 1;
         if (
           role === 'caller' &&
-          res.resources.size === 1 &&
+          picked &&
           r.type === 'aws_ecs_service' &&
-          tag(r, 'Service') !== tag(model.byAddress.get(a), 'Service')
+          tag(r, 'Service') !== tag(group, 'Service')
         ) {
           fail(
             'S4',
@@ -1090,13 +1138,17 @@ export function checkPlan(model) {
       (r) => moduleKey(r.moduleAddress) === key && `${r.type}.${r.name}` === typeName,
     ).length;
     // Any block with no instance is invisible to every rule, and a link
-    // through a local would hide whether it touches the zone, so all fail.
+    // through a local would hide whether it touches the zone. checkPlans()
+    // keeps this finding only when the block has no instance in ANY of the
+    // environments' plans, so a prod-only resource is checked in prod.
     if (instances === 0) {
-      fail(
-        'S7',
+      findings.push({
+        rule: 'S7',
         address,
-        'has no instance in the plan (the example inputs), so no rule can check it; make the example inputs create it',
-      );
+        detail:
+          'has no instance in any plan (the example inputs), so no rule can check it; make one environment create it',
+        everyPlan: true,
+      });
       continue;
     }
     const iterationRefs = referencesIn(cfg.for_each_expression ?? cfg.count_expression);
@@ -1117,10 +1169,17 @@ export function checkPlan(model) {
 
   // G1 — no ingress open to the world.
   for (const r of ofType(model, 'aws_vpc_security_group_ingress_rule')) {
-    const open = [r.values.cidr_ipv4, r.values.cidr_ipv6].filter(
-      (c) => c !== undefined && c !== null && publicCidr(c),
-    );
-    if (open.length > 0) fail('G1', r.address, `ingress open to ${open.join(', ')}`);
+    const cfg = configOf(model, r);
+    for (const attr of ['cidr_ipv4', 'cidr_ipv6']) {
+      const value = r.values[attr];
+      if (value !== undefined && value !== null) {
+        if (publicCidr(value)) fail('G1', r.address, `ingress open to ${value}`);
+      } else if (expressionAt(cfg, [attr]) !== undefined) {
+        // Set in the configuration but unknown at plan time (e.g. built from
+        // an EIP): it cannot be shown to be private, so it fails.
+        fail('G1', r.address, `${attr} is unknown at plan time; cannot prove it is private`);
+      }
+    }
   }
   for (const r of ofType(model, 'aws_security_group_rule')) {
     if (r.values.type === 'ingress' && openCidrs(r.values)) {
@@ -1255,25 +1314,59 @@ function describe(...results) {
 // ── Source scan ──────────────────────────────────────────────────────────────
 
 const OVERRIDE_FILE = /^(?:override|.+_override)\.tf(?:\.json)?$/;
-/** HCL constructs a plan never shows. Anchored to block syntax, so comments do not match. */
+/**
+ * HCL constructs a plan never shows (or shows without their links). Each is
+ * anchored to the start of a line and to block syntax, so a comment that
+ * mentions one does not match. A provisioner nested in a `removed` block is
+ * caught by the provisioner pattern; a plain `removed` block is fine.
+ */
 const HIDDEN_HCL = [
   [/^\s*provisioner\s+"/m, 'a provisioner'],
-  [/^\s*removed\s*\{/m, 'a removed block (it can carry a destroy-time provisioner)'],
+  [/^\s*dynamic\s+"/m, 'a dynamic block (its links are left out of the plan)'],
   [/^\s*action\s+"/m, 'a Terraform action'],
-  [/\baction_trigger\b/, 'an action_trigger'],
+  [/^\s*action_trigger\s*\{/m, 'an action_trigger'],
   [/^\s*data\s+"external"/m, 'data "external" (it runs a program)'],
 ];
-const HIDDEN_JSON = /"(?:provisioner|removed|action|action_trigger)"\s*:/;
+
+/** The same constructs in a parsed .tf.json document. */
+function hiddenInJson(doc) {
+  const found = new Set();
+  if (doc.action) found.add('a Terraform action');
+  if (doc.data && typeof doc.data === 'object' && 'external' in doc.data) {
+    found.add('data "external" (it runs a program)');
+  }
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== 'object') return;
+    for (const [k, v] of Object.entries(node)) {
+      if (k === 'tags' || k === 'tags_all') continue;
+      if (k === 'provisioner') found.add('a provisioner');
+      else if (k === 'dynamic') found.add('a dynamic block (its links are left out of the plan)');
+      else if (k === 'action_trigger') found.add('an action_trigger');
+      walk(v);
+    }
+  };
+  for (const section of ['resource', 'data', 'removed', 'module']) walk(doc[section]);
+  return [...found];
+}
 
 /**
  * G3 at the source level: what `terraform show -json` never shows. Override
  * files are merged into the configuration by Terraform but deleted from the
- * gate's scratch copy, so a committed one would be applied unchecked; a
- * `removed` block's destroy-time provisioner and Terraform actions are absent
- * from the plan. Returns findings like checkPlan.
+ * gate's scratch copy, so a committed one would be applied unchecked;
+ * provisioners (also inside `removed` blocks), Terraform actions and
+ * `data "external"` run code the plan does not describe; `dynamic` blocks are
+ * absent from the plan's configuration, so their links cannot be traced.
+ * Returns findings like checkPlan.
  */
 export function scanSource(root) {
   const findings = [];
+  const hit = (address, what) =>
+    findings.push({
+      rule: 'G3',
+      address,
+      detail: `declares ${what}, which the plan does not show`,
+    });
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === '.terraform') continue;
@@ -1294,21 +1387,16 @@ export function scanSource(root) {
       }
       if (entry.name.endsWith('.tf')) {
         const text = readFileSync(path, 'utf8');
-        for (const [re, what] of HIDDEN_HCL) {
-          if (re.test(text)) {
-            findings.push({
-              rule: 'G3',
-              address: rel,
-              detail: `declares ${what}, which the plan does not show`,
-            });
-          }
+        for (const [re, what] of HIDDEN_HCL) if (re.test(text)) hit(rel, what);
+      } else if (entry.name.endsWith('.tf.json')) {
+        let doc;
+        try {
+          doc = JSON.parse(readFileSync(path, 'utf8'));
+        } catch {
+          findings.push({ rule: 'G3', address: rel, detail: 'is not valid JSON; cannot scan it' });
+          continue;
         }
-      } else if (entry.name.endsWith('.tf.json') && HIDDEN_JSON.test(readFileSync(path, 'utf8'))) {
-        findings.push({
-          rule: 'G3',
-          address: rel,
-          detail: 'declares a provisioner, removed block or action, which the plan does not show',
-        });
+        for (const what of hiddenInJson(doc ?? {})) hit(rel, what);
       }
     }
   };
@@ -1348,16 +1436,16 @@ function main(argv) {
       return 2;
     }
   }
+  const models = [];
   for (const file of files) {
-    let model;
     try {
-      model = loadPlan(JSON.parse(readFileSync(file, 'utf8')));
+      models.push(loadPlan(JSON.parse(readFileSync(file, 'utf8'))));
     } catch (err) {
       console.error(`iac-policy could not read ${file}: ${err.message}`);
       return 2;
     }
-    results.push({ file, findings: checkPlan(model) });
   }
+  checkPlans(models).forEach((findings, i) => results.push({ file: files[i], findings }));
 
   const total = results.reduce((n, r) => n + r.findings.length, 0);
   if (json) {

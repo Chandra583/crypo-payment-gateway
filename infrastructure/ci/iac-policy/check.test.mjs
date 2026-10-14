@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { checkPlan, loadPlan, resolve, scanSource, SIGNER_CALLERS } from './check.mjs';
+import { checkPlan, checkPlans, loadPlan, resolve, scanSource, SIGNER_CALLERS } from './check.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = join(HERE, 'check.mjs');
@@ -708,10 +708,10 @@ describe('bypasses found in the post-merge review', () => {
     find(spec, 'net', 'aws_security_group', 'signer').values.egress = [
       { protocol: '-1', from_port: 0, to_port: 0, cidr_blocks: ['10.10.0.0/16'] },
     ];
-    assert.deepEqual(rules(run(spec)), ['G3', 'S4']);
+    assert.deepEqual(rules(run(spec)), ['S4']);
   });
 
-  test('a dynamic placement block (absent from configuration) fails', () => {
+  test('a dynamic placement block on an unapproved type fails (T1; the source scan bans dynamic blocks)', () => {
     const spec = good();
     spec.modules.net.resources.push({
       type: 'aws_lambda_function',
@@ -719,7 +719,7 @@ describe('bypasses found in the post-merge review', () => {
       values: { vpc_config: [{ subnet_ids: ['subnet-unknown'] }] },
       expr: {},
     });
-    assert.deepEqual(rules(run(spec)), ['G3', 'T1']);
+    assert.deepEqual(rules(run(spec)), ['T1']);
   });
 
   test('subnet_id = each.value with for_each over the signer subnets fails', () => {
@@ -1251,19 +1251,25 @@ describe('second-round bypasses (node-7 re-review)', () => {
     assert.deepEqual(rules(run(spec)), ['S6']);
   });
 
-  test('an extra dynamic block beside a static one (more in the plan) fails', () => {
+  test('nested blocks the plan reorders (set-typed, e.g. WAF rules) are not a finding', () => {
     const spec = good();
     spec.modules.net.resources.push({
-      type: 'aws_lb',
-      name: 'm8',
-      values: { subnet_mapping: [{ allocation_id: null }, { allocation_id: null }] },
+      type: 'aws_wafv2_web_acl',
+      name: 'x',
+      values: {
+        rule: [
+          { name: 'b', priority: 2 },
+          { name: 'a', priority: 1 },
+        ],
+      },
       expr: {
-        subnet_mapping: [
-          { subnet_id: ref('aws_subnet.app[0].id', 'aws_subnet.app[0]', 'aws_subnet.app') },
+        rule: [
+          { name: { constant_value: 'a' }, priority: { constant_value: 1 } },
+          { name: { constant_value: 'b' }, priority: { constant_value: 2 } },
         ],
       },
     });
-    assert.deepEqual(rules(run(spec)), ['G3']);
+    assert.deepEqual(run(spec), []);
   });
 
   test('a block with no instance fails even when its zone link goes through a local', () => {
@@ -1294,6 +1300,195 @@ describe('second-round bypasses (node-7 re-review)', () => {
   });
 });
 
+// Third round: the second node-7 re-review (2026-10-14) found honest-mistake
+// shapes that still passed and rules that failed reasonable Terraform.
+describe('third-round fixes (mistakes caught, reasonable Terraform passes)', () => {
+  const signerSg = ref('aws_security_group.signer.id', 'aws_security_group.signer');
+  const signerRt = ref('aws_route_table.signer.id', 'aws_route_table.signer');
+
+  test('signer associations that forgot count.index (both name signer[0]) fail', () => {
+    const spec = good();
+    for (const i of [0, 1]) {
+      find(spec, 'net', 'aws_route_table_association', 'signer', i).expr.subnet_id = ref(
+        'aws_subnet.signer[0].id',
+        'aws_subnet.signer[0]',
+        'aws_subnet.signer',
+      );
+    }
+    assert.deepEqual(rules(run(spec)), ['S2']);
+  });
+
+  test('a gateway association with a literal gateway onto the signer table fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_route_table_association',
+      name: 'edge',
+      values: { gateway_id: 'igw-0123456789abcdef0' },
+      expr: { route_table_id: signerRt },
+    });
+    assert.deepEqual(rules(run(spec)), ['S2']);
+  });
+
+  test('a gateway association on a non-signer table passes', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_route_table_association',
+      name: 'edge',
+      values: {},
+      expr: {
+        gateway_id: ref('aws_internet_gateway.this.id', 'aws_internet_gateway.this'),
+        route_table_id: ref('aws_route_table.app.id', 'aws_route_table.app'),
+      },
+    });
+    assert.deepEqual(run(spec), []);
+  });
+
+  test('an association with a hard-coded route table fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_route_table_association',
+      name: 'literal_rt',
+      values: { route_table_id: 'rtb-0123456789abcdef0' },
+      expr: {
+        subnet_id: ref('aws_subnet.app'),
+        route_table_id: { constant_value: 'rtb-0123456789abcdef0' },
+      },
+    });
+    assert.deepEqual(rules(run(spec)), ['S2']);
+  });
+
+  test('an ECS service wearing the api group beside another group fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push(
+      { type: 'aws_security_group', name: 'other', values: { tags: { Zone: 'app' } } },
+      { type: 'aws_ecs_task_definition', name: 'probe', values: { tags: { Service: 'probe' } } },
+      {
+        type: 'aws_ecs_service',
+        name: 'probe',
+        values: {
+          name: 'probe',
+          tags: { Service: 'probe' },
+          network_configuration: [{ assign_public_ip: false }],
+        },
+        expr: {
+          task_definition: ref('aws_ecs_task_definition.probe'),
+          network_configuration: [
+            {
+              subnets: ref('aws_subnet.app'),
+              security_groups: ref(
+                'aws_security_group.service["api"].id',
+                'aws_security_group.service["api"]',
+                'aws_security_group.service',
+                'aws_security_group.other.id',
+                'aws_security_group.other',
+              ),
+            },
+          ],
+        },
+      },
+    );
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('a key fed by another resource (cond ? x["api"] : x[y.name]) fails: the feeder is not a group', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_vpc_security_group_egress_rule',
+      name: 'fed_key',
+      values: { ip_protocol: 'tcp', from_port: 8443, to_port: 8443 },
+      expr: {
+        security_group_id: ref(
+          'aws_security_group.service["api"].id',
+          'aws_security_group.service["api"]',
+          'aws_security_group.service',
+          'aws_security_group.endpoints.name',
+          'aws_security_group.endpoints',
+        ),
+        referenced_security_group_id: signerSg,
+      },
+    });
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('an ingress CIDR unknown at plan time fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_vpc_security_group_ingress_rule',
+      name: 'from_eip',
+      values: { ip_protocol: 'tcp', from_port: 443, to_port: 443 },
+      expr: {
+        security_group_id: ref('aws_security_group.endpoints'),
+        cidr_ipv4: ref('aws_eip.nat[0].public_ip', 'aws_eip.nat[0]', 'aws_eip.nat'),
+      },
+    });
+    assert.deepEqual(rules(run(spec)), ['G1']);
+  });
+
+  test('task_definition = <task>.family (a known name) passes', () => {
+    const spec = good();
+    const svc = find(spec, 'app', 'aws_ecs_service', 'signer');
+    svc.expr.task_definition = ref(
+      'aws_ecs_task_definition.signer.family',
+      'aws_ecs_task_definition.signer',
+    );
+    svc.values.task_definition = 'gateway-dev-signer';
+    assert.deepEqual(run(spec), []);
+  });
+
+  test('inline ingress from the signer on another group passes; inline egress to it from checkout fails', () => {
+    const spec = good();
+    spec.modules.net.resources.push({
+      type: 'aws_security_group',
+      name: 'audit',
+      values: { tags: { Zone: 'data' } },
+      expr: { ingress: [{ security_groups: signerSg }] },
+    });
+    assert.deepEqual(run(spec), []);
+    spec.modules.net.resources.push({
+      type: 'aws_security_group',
+      name: 'shady',
+      values: { tags: { Zone: 'app', Service: 'checkout-2' } },
+      expr: { egress: [{ security_groups: signerSg }] },
+    });
+    assert.deepEqual(rules(run(spec)), ['S4']);
+  });
+
+  test('a module from outside the repository fails', () => {
+    const plan = build(good());
+    plan.configuration.root_module.module_calls.net.source = 'git::https://example.invalid/net.git';
+    assert.deepEqual(rules(checkPlan(loadPlan(plan))), ['G3']);
+  });
+
+  test('a block with no instance in one environment but one in another passes; none anywhere fails', () => {
+    const withBlock = (noInstance) => {
+      const spec = good();
+      spec.modules.net.resources.push({
+        type: 'aws_s3_bucket',
+        name: 'prod_only',
+        noInstance,
+        values: {},
+      });
+      spec.modules.net.resources.push({
+        type: 'aws_s3_bucket_public_access_block',
+        name: 'prod_only',
+        noInstance,
+        values: {
+          block_public_acls: true,
+          block_public_policy: true,
+          ignore_public_acls: true,
+          restrict_public_buckets: true,
+        },
+        expr: { bucket: ref('aws_s3_bucket.prod_only.id', 'aws_s3_bucket.prod_only') },
+      });
+      return loadPlan(build(spec));
+    };
+    const [dev, prod] = checkPlans([withBlock(true), withBlock(false)]);
+    assert.deepEqual([dev, prod], [[], []]);
+    const [a, b] = checkPlans([withBlock(true), withBlock(true)]);
+    assert.deepEqual([rules(a), rules(b)], [['S7'], ['S7']]);
+  });
+});
+
 describe('source scan (what a plan never shows)', () => {
   const root = mkdtempSync(join(tmpdir(), 'iac-source-'));
   after(() => rmSync(root, { recursive: true, force: true }));
@@ -1302,22 +1497,41 @@ describe('source scan (what a plan never shows)', () => {
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, body);
   };
-  put('clean/main.tf', '# a provisioner "x" in a comment is fine\nresource "aws_vpc" "this" {}\n');
+  put(
+    'clean/main.tf',
+    '# a provisioner "x" in a comment is fine\n# Never add an action_trigger here\nresource "aws_vpc" "this" {}\n',
+  );
+  put(
+    'clean/rm.tf',
+    'removed {\n  from = aws_s3_bucket.old\n  lifecycle {\n    destroy = false\n  }\n}\n',
+  );
+  put(
+    'clean/waf.tf.json',
+    '{ "resource": { "aws_wafv2_web_acl": { "x": { "rule": [{ "action": [{ "block": [{}] }] }] } } } }\n',
+  );
+  put(
+    'dyn/main.tf',
+    'resource "aws_security_group" "x" {\n  dynamic "egress" {\n    for_each = []\n    content {}\n  }\n}\n',
+  );
+  put(
+    'rmprov/main.tf',
+    'removed {\n  from = aws_vpc.old\n  provisioner "local-exec" {\n    when    = destroy\n    command = "x"\n  }\n}\n',
+  );
+  put('jext/main.tf.json', '{ "data": { "external": { "x": { "program": ["sh"] } } } }\n');
   put('ovr/signer_override.tf', 'resource "aws_route_table" "signer" {}\n');
   put(
     'prov/main.tf',
     'resource "aws_vpc" "x" {\n  provisioner "local-exec" {\n    command = "aws ec2 create-route"\n  }\n}\n',
   );
-  put('rm/main.tf', 'removed {\n  from = aws_vpc.old\n}\n');
   put('act/main.tf', 'action "aws_lambda_invoke" "x" {}\n');
   put('ext/main.tf', 'data "external" "x" {\n  program = ["sh"]\n}\n');
   put('json/main.tf.json', '{ "resource": { "aws_vpc": { "x": { "provisioner": [] } } } }\n');
 
-  test('each hidden construct is found, and a comment is not', () => {
+  test('each hidden construct is found; comments, plain removed blocks and a WAF action are not', () => {
     const found = scanSource(root)
       .map((f) => f.address.split('/')[0])
       .sort();
-    assert.deepEqual(found, ['act', 'ext', 'json', 'ovr', 'prov', 'rm']);
+    assert.deepEqual(found, ['act', 'dyn', 'ext', 'jext', 'json', 'ovr', 'prov', 'rmprov']);
     assert.ok(scanSource(root).every((f) => f.rule === 'G3'));
   });
 
