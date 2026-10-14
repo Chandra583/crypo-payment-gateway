@@ -27,7 +27,7 @@ const response: StoredResponse = {
 };
 const T0 = 1_790_847_000_000;
 
-/** Begins and returns the owner token, failing the test if it is not first sight. */
+/** Begins and returns the claim id, failing the test if it is not first sight. */
 async function first(
   store: InMemoryIdempotencyStore,
   at: number,
@@ -36,14 +36,14 @@ async function first(
 ): Promise<string> {
   const r = await store.begin(s, b, at);
   if (r.kind !== 'first') throw new Error(`expected first sight, got ${r.kind}`);
-  return r.token;
+  return r.claim;
 }
 
 describe('idempotency store — DESIGN II.2.4 rules (the DoD-5 API half)', () => {
   it('rule 1+2: first sight executes; a replay returns the stored response verbatim with Idempotency-Replayed: true', async () => {
     const store = new InMemoryIdempotencyStore();
-    const token = await first(store, T0);
-    await store.complete(scope, token, response, T0 + 50);
+    const claim = await first(store, T0);
+    await store.complete(scope, claim, response, T0 + 50);
     const replay = await store.begin(scope, body, T0 + 1000);
     expect(replay).toEqual({ kind: 'replay', response });
     // Byte-identical body; the handler is not re-executed.

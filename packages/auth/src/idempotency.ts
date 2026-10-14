@@ -18,8 +18,8 @@
  *     an `in_flight` row older than the 90 s watchdog is reaped and the replay
  *     re-executes (⚠ exact watchdog value is a DESIGN IV.2 verify item — this
  *     is the design's stated number, configurable). Each execution holds the
- *     token `begin` returned; `complete`/`abandon` act only on the row that
- *     token still owns, so a slow first execution cannot overwrite or delete
+ *     claim id `begin` returned; `complete`/`abandon` act only on the row
+ *     that claim still owns, so a slow first execution cannot overwrite or delete
  *     the row the watchdog handed to its retry.
  *
  * The interface is the contract the `api` service codes against; the in-memory
@@ -97,7 +97,7 @@ export interface StoredResponse {
 }
 
 export type BeginResult =
-  | { readonly kind: 'first'; readonly token: string }
+  | { readonly kind: 'first'; readonly claim: string }
   | { readonly kind: 'replay'; readonly response: StoredResponse }
   | { readonly kind: 'conflict' }
   | { readonly kind: 'in_flight'; readonly retryAfterSeconds: number };
@@ -105,28 +105,31 @@ export type BeginResult =
 export interface IdempotencyStore {
   /**
    * Claims the key for this request. `first` means execute the handler and
-   * then call `complete` (or `abandon` on crash/5xx) with the returned token.
+   * then call `complete` (or `abandon` on crash/5xx) with the returned claim.
    * Every other kind maps to a response without executing anything; a
    * `replay` is sent through `replayResponse`.
    */
   begin(scope: IdempotencyScope, rawBody: string | Uint8Array, nowMs: number): Promise<BeginResult>;
   /**
    * Stores the final response (or drops the row when it is not storable).
-   * No-op unless `token` still owns the row.
+   * No-op unless `claim` still owns the row.
    */
   complete(
     scope: IdempotencyScope,
-    token: string,
+    claim: string,
     response: StoredResponse,
     nowMs: number,
   ): Promise<void>;
-  /** Drops an `in_flight` row so the next replay re-executes. No-op unless `token` still owns it. */
-  abandon(scope: IdempotencyScope, token: string): Promise<void>;
+  /** Drops an `in_flight` row so the next replay re-executes. No-op unless `claim` still owns it. */
+  abandon(scope: IdempotencyScope, claim: string): Promise<void>;
 }
 
 interface Row {
-  /** The execution that owns this row (from `begin`). */
-  readonly token: string;
+  /**
+   * Which execution owns this row (a random id from `begin`). Not a secret:
+   * it never leaves the process, it only tells a slow execution from its retry.
+   */
+  readonly claim: string;
   readonly fingerprint: string;
   state: 'in_flight' | 'completed';
   response?: StoredResponse;
@@ -197,26 +200,26 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
         this.rows.delete(k);
       }
     }
-    const token = randomUUID();
+    const claim = randomUUID();
     this.rows.set(k, {
-      token,
+      claim,
       fingerprint,
       state: 'in_flight',
       createdAtMs: nowMs,
       expiresAtMs: nowMs + this.windowMs,
     });
-    return { kind: 'first', token };
+    return { kind: 'first', claim };
   }
 
   complete(
     scope: IdempotencyScope,
-    token: string,
+    claim: string,
     response: StoredResponse,
     _nowMs: number,
   ): Promise<void> {
     const k = InMemoryIdempotencyStore.key(scope);
     const row = this.rows.get(k);
-    if (row !== undefined && row.token === token && row.state === 'in_flight') {
+    if (row !== undefined && row.claim === claim && row.state === 'in_flight') {
       if (isStorableResponse(response)) {
         row.state = 'completed';
         row.response = response;
@@ -227,10 +230,10 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
     return Promise.resolve();
   }
 
-  abandon(scope: IdempotencyScope, token: string): Promise<void> {
+  abandon(scope: IdempotencyScope, claim: string): Promise<void> {
     const k = InMemoryIdempotencyStore.key(scope);
     const row = this.rows.get(k);
-    if (row !== undefined && row.token === token && row.state === 'in_flight') this.rows.delete(k);
+    if (row !== undefined && row.claim === claim && row.state === 'in_flight') this.rows.delete(k);
     return Promise.resolve();
   }
 
