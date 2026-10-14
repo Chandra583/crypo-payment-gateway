@@ -19,11 +19,13 @@ import {
   CHAIN_FAMILY,
   EXPIRY_REASONS,
   idCheckSql,
+  LEDGER_EVENT_TYPES,
   PAYMENT_STATES,
   WEBHOOK_EVENTS,
   type IdTable,
 } from '@gateway/shared';
 import {
+  ALTERS,
   CASCADE_ALLOWED,
   FUNCTIONS,
   GRANT_CLASSES,
@@ -150,6 +152,10 @@ const UP_SHAPES: readonly RegExp[] = [
     `^CREATE TRIGGER (${IDENT})_no_truncate BEFORE TRUNCATE ON \\1 FOR EACH STATEMENT EXECUTE FUNCTION raise_append_only\\(\\)$`,
   ),
   /^CREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION assert_group_balanced\(\)$/,
+  /^CREATE TRIGGER ledger_entries_leg_matches_account BEFORE INSERT ON ledger_entries FOR EACH ROW EXECUTE FUNCTION assert_leg_matches_account\(\)$/,
+  // Expand-only CHECKs on an existing table: added NOT VALID, then validated.
+  new RegExp(`^ALTER TABLE ${IDENT} ADD CONSTRAINT ${IDENT} CHECK \\(.+\\) NOT VALID$`),
+  new RegExp(`^ALTER TABLE ${IDENT} VALIDATE CONSTRAINT ${IDENT}$`),
   new RegExp(`^ALTER FUNCTION ${IDENT}\\(\\) SET search_path = public, pg_temp$`),
   new RegExp(
     `^ALTER TABLE ${IDENT} ADD CONSTRAINT ${IDENT} FOREIGN KEY \\(${IDENT}\\) REFERENCES ${IDENT}\\(${IDENT}\\) ON DELETE RESTRICT$`,
@@ -167,6 +173,8 @@ const DOWN_SHAPES: readonly RegExp[] = [
   /^DROP EXTENSION citext$/,
   /^REVOKE USAGE ON SCHEMA public FROM app_rw$/,
   new RegExp(`^ALTER TABLE ${IDENT} DROP CONSTRAINT ${IDENT}$`),
+  new RegExp(`^DROP TRIGGER ${IDENT} ON ${IDENT}$`),
+  new RegExp(`^DROP INDEX ${IDENT}$`),
 ];
 
 /** Column types the schema uses. A new type (a float alias, an array of one) is a reviewed change. */
@@ -266,6 +274,30 @@ export function checkMigrations(sources: readonly MigrationSource[]): Violation[
         '*',
         `${key} must be created exactly once across the migrations (found ${seen.get(key) ?? 0})`,
       );
+  }
+
+  // append-only: the ledger hardening ruled 2026-10-14 (GD-75 iii, v) exists.
+  const allUp = parsed.flatMap((p) => p.up.map((x) => x.text));
+  for (const required of [
+    'CREATE UNIQUE INDEX ledger_entries_reversal_once_uq ON ledger_entries (reversal_of) WHERE reversal_of IS NOT NULL',
+    'ALTER TABLE ledger_entries VALIDATE CONSTRAINT ledger_entries_event_type_check',
+    'CREATE TRIGGER ledger_entries_leg_matches_account BEFORE INSERT ON ledger_entries FOR EACH ROW EXECUTE FUNCTION assert_leg_matches_account()',
+  ]) {
+    if (!allUp.includes(required)) add('append-only', '*', `missing ledger hardening: ${required}`);
+  }
+  const eventTypes = allUp
+    .map((s) =>
+      /^ALTER TABLE ledger_entries ADD CONSTRAINT ledger_entries_event_type_check CHECK \(event_type IN \(([^)]*)\)\) NOT VALID$/.exec(
+        s,
+      ),
+    )
+    .filter((m): m is RegExpExecArray => m !== null);
+  if (eventTypes.length !== 1 || !sameSet(words(eventTypes[0]?.[1] ?? ''), LEDGER_EVENT_TYPES)) {
+    add(
+      'vocabulary',
+      '*',
+      'ledger_entries.event_type must be CHECKed once against LEDGER_EVENT_TYPES',
+    );
   }
 
   for (const p of parsed) checkFile(p, add);
@@ -510,7 +542,10 @@ function targetsOf(s: string): string[] {
 
 function checkShapes(p: ParsedMigration, add: Add): void {
   const f = p.file;
-  const own = new Set(p.tables.map((t) => t.name));
+  const own = new Set([
+    ...p.tables.map((t) => t.name),
+    ...(ALTERS[f as keyof typeof ALTERS] ?? []),
+  ]);
   for (const s of [...p.up, ...p.down].map((x) => x.text)) {
     if (pinKey(s) !== undefined) continue;
     // Outside literals, `$` and non-ASCII belong only to pinned bodies: either
@@ -746,5 +781,23 @@ function checkDown(p: ParsedMigration, add: Add): void {
     if (fn !== null && !downTexts.some((d) => d.startsWith(`DROP FUNCTION ${fn[1] as string}(`))) {
       add('down-symmetry', f, `function ${fn[1] as string} is never dropped`);
     }
+  }
+  // Objects added to a table an earlier migration created are not removed by
+  // DROP TABLE, so each must be undone by name.
+  const ownTables = new Set(created);
+  for (const s of p.up.map((x) => x.text)) {
+    const idx = new RegExp(`^CREATE (?:UNIQUE )?INDEX (${IDENT}) ON (${IDENT}) `).exec(s);
+    const trg = new RegExp(`^CREATE TRIGGER (${IDENT}) [A-Z ]+? ON (${IDENT}) `).exec(s);
+    const con = new RegExp(`^ALTER TABLE (${IDENT}) ADD CONSTRAINT (${IDENT}) `).exec(s);
+    const undo =
+      idx !== null && !ownTables.has(idx[2] as string)
+        ? `DROP INDEX ${idx[1] as string}`
+        : trg !== null && !ownTables.has(trg[2] as string)
+          ? `DROP TRIGGER ${trg[1] as string} ON ${trg[2] as string}`
+          : con !== null && !ownTables.has(con[1] as string)
+            ? `ALTER TABLE ${con[1] as string} DROP CONSTRAINT ${con[2] as string}`
+            : undefined;
+    if (undo !== undefined && !downTexts.includes(undo))
+      add('down-symmetry', f, `the down section never runs: ${undo}`);
   }
 }

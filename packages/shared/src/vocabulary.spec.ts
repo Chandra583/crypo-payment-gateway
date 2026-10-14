@@ -26,6 +26,10 @@ import {
   resolveChainKey,
   ulidTimeMs,
   type IdTable,
+  LEDGER_ACCOUNT_TYPES,
+  LEDGER_CURRENCY_MODES,
+  LEDGER_EVENT_TYPES,
+  isLedgerEventType,
 } from './index.js';
 
 describe('@gateway/shared', () => {
@@ -286,5 +290,20 @@ describe('service names (charter §2.5)', () => {
 
   it('health payload is the minimal probe body', () => {
     expect(healthPayload('confirmator')).toEqual({ status: 'ok', service: 'confirmator' });
+  });
+});
+
+describe('ledger vocabulary (04-lld §3.3, §2.7)', () => {
+  it('holds the 13 posting-rule event types R1–R9, unique and snake_case', () => {
+    expect(LEDGER_EVENT_TYPES).toHaveLength(13);
+    expect(new Set(LEDGER_EVENT_TYPES).size).toBe(13);
+    for (const t of LEDGER_EVENT_TYPES) expect(t).toMatch(/^[a-z]+(_[a-z]+)*$/);
+    expect(isLedgerEventType('entry_reversed')).toBe(true);
+    expect(isLedgerEventType('misc')).toBe(false);
+  });
+
+  it('names the account units and types of the ledger DDL', () => {
+    expect(LEDGER_CURRENCY_MODES).toEqual(['fiat_usd', 'crypto']);
+    expect(LEDGER_ACCOUNT_TYPES).toEqual(['asset', 'liability', 'revenue', 'expense', 'contra']);
   });
 });

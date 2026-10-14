@@ -105,7 +105,7 @@ describe('balanced groups (04-lld §3.4 invariant 1)', () => {
             account: acct.cryptoA,
             direction: 'debit',
             base: 'NaN',
-            eventType: 'nan_d',
+            eventType: 'credit_consumed',
           }),
         ),
       ).toBe('23514');
@@ -137,7 +137,7 @@ describe('balanced groups (04-lld §3.4 invariant 1)', () => {
         account: acct.usdA,
         direction: 'debit',
         minor: '5',
-        eventType: 'other_event',
+        eventType: 'credit_topup',
       });
     });
     expect(outcome).toContain(`unbalanced ledger group ${g}`);
@@ -155,14 +155,19 @@ describe('post-once (04-lld §3.4 invariant 4)', () => {
     ] as const;
     await commitOutcome(app, async () => {
       for (const l of legs)
-        await insertLeg(app, { ...l, group: g, eventType: 'r_test', sourceId: src });
+        await insertLeg(app, { ...l, group: g, eventType: 'overage_fee_accrued', sourceId: src });
     });
     // A retried job mints a fresh group id; the index still recognises the business event.
     const replay = newGroup();
     await inRolledBackTxn(app, async () => {
       expect(
         await sqlState(
-          insertLeg(app, { ...legs[0], group: replay, eventType: 'r_test', sourceId: src }),
+          insertLeg(app, {
+            ...legs[0],
+            group: replay,
+            eventType: 'overage_fee_accrued',
+            sourceId: src,
+          }),
         ),
       ).toBe('23505');
     });
@@ -170,7 +175,11 @@ describe('post-once (04-lld §3.4 invariant 4)', () => {
     const outcome = await commitOutcome(app, async () => {
       for (const l of legs)
         inserted += (
-          await insertLeg(app, { ...l, group: replay, eventType: 'r_test', sourceId: src }, true)
+          await insertLeg(
+            app,
+            { ...l, group: replay, eventType: 'overage_fee_accrued', sourceId: src },
+            true,
+          )
         ).inserted;
     });
     expect([outcome, inserted]).toEqual(['committed', 0]);
@@ -187,7 +196,7 @@ describe('post-once (04-lld §3.4 invariant 4)', () => {
             account: acct.usdA,
             direction: 'debit',
             minor: '90',
-            eventType: 'r_rev',
+            eventType: 'value_cap_fee_accrued',
             sourceId: g,
           })
         ).id,
@@ -199,7 +208,7 @@ describe('post-once (04-lld §3.4 invariant 4)', () => {
             account: acct.usdB,
             direction: 'credit',
             minor: '90',
-            eventType: 'r_rev',
+            eventType: 'value_cap_fee_accrued',
             sourceId: g,
           })
         ).id,
@@ -229,7 +238,7 @@ describe('post-once (04-lld §3.4 invariant 4)', () => {
     expect(outcome).toBe('committed');
   });
 
-  it('GD-75 (characterisation): the schema does not stop a second reversal of the same leg', async () => {
+  it('GD-75 (iii), migration 005: a leg can be reversed only once', async () => {
     const g = newGroup();
     let debit = '';
     let credit = '';
@@ -240,7 +249,7 @@ describe('post-once (04-lld §3.4 invariant 4)', () => {
           account: acct.usdA,
           direction: 'debit',
           minor: '30',
-          eventType: 'r_twice',
+          eventType: 'subscription_charge',
           sourceId: g,
         })
       ).id;
@@ -250,53 +259,96 @@ describe('post-once (04-lld §3.4 invariant 4)', () => {
           account: acct.usdB,
           direction: 'credit',
           minor: '30',
-          eventType: 'r_twice',
+          eventType: 'subscription_charge',
           sourceId: g,
         })
       ).id;
     });
-    for (let i = 0; i < 2; i += 1) {
-      const r = newGroup();
-      const outcome = await commitOutcome(app, async () => {
-        await insertLeg(app, {
-          group: r,
-          account: acct.usdA,
-          direction: 'credit',
-          minor: '30',
-          eventType: 'entry_reversed',
-          sourceId: g,
-          reversalOf: debit,
-        });
-        await insertLeg(app, {
-          group: r,
-          account: acct.usdB,
-          direction: 'debit',
-          minor: '30',
-          eventType: 'entry_reversed',
-          sourceId: g,
-          reversalOf: credit,
-        });
+    const reverse = (r: string) => async () => {
+      await insertLeg(app, {
+        group: r,
+        account: acct.usdA,
+        direction: 'credit',
+        minor: '30',
+        eventType: 'entry_reversed',
+        sourceId: g,
+        reversalOf: debit,
       });
-      // Both commit today. P1.T6 must make reversal idempotent (GD-75); flip this when it does.
-      expect(outcome).toBe('committed');
-    }
+      await insertLeg(app, {
+        group: r,
+        account: acct.usdB,
+        direction: 'debit',
+        minor: '30',
+        eventType: 'entry_reversed',
+        sourceId: g,
+        reversalOf: credit,
+      });
+    };
+    expect(await commitOutcome(app, reverse(newGroup()))).toBe('committed');
+    // The second reversal hits ledger_entries_reversal_once_uq (it committed before 005).
+    await inRolledBackTxn(app, async () => {
+      expect(await sqlState(reverse(newGroup())())).toBe('23505');
+    });
   });
 });
 
-describe('leg shape CHECKs', () => {
+describe('leg shape: CHECKs and the amount-form trigger (migration 005)', () => {
   it.each([
-    ['no amount', {}],
-    ['both amounts', { minor: '5', base: '5' }],
-    ['zero', { minor: '0' }],
-    ['negative', { minor: '-5' }],
+    // [name, account, amounts, SQLSTATE]: P0001 is the 005 amount-form trigger,
+    // which runs before the CHECKs; 23514 is a CHECK.
+    ['no amount', 'usdA', {}, 'P0001'],
+    ['both amounts', 'usdA', { minor: '5', base: '5' }, 'P0001'],
+    ['a crypto amount on a USD account', 'usdA', { base: '5' }, 'P0001'],
+    ['a USD amount on a crypto account', 'cryptoA', { minor: '5' }, 'P0001'],
+    ['zero', 'usdA', { minor: '0' }, '23514'],
+    ['negative', 'usdA', { minor: '-5' }, '23514'],
     // NaN sorts above every number, so `> 0` alone admits it and the §3.4 check
     // then balances any group (P1.T5 refuter).
-    ['NaN', { base: 'NaN' }],
-  ] as const)('rejects %s', async (_name, amounts) => {
+    ['NaN', 'cryptoA', { base: 'NaN' }, '23514'],
+  ] as const)('rejects %s', async (_name, account, amounts, state) => {
     await inRolledBackTxn(app, async () => {
       expect(
         await sqlState(
-          insertLeg(app, { group: newGroup(), account: acct.usdA, direction: 'debit', ...amounts }),
+          insertLeg(app, {
+            group: newGroup(),
+            account: acct[account],
+            direction: 'debit',
+            ...amounts,
+          }),
+        ),
+      ).toBe(state);
+    });
+  });
+
+  it('rejects a crypto leg whose asset is not on the account chain, and an unknown event type', async () => {
+    await inRolledBackTxn(owner, async () => {
+      await owner.query(
+        `INSERT INTO chains (id, chain_family, display_name, is_testnet, explorer_tx_url)
+         VALUES ('tron-nile', 'tron', 'TRON Nile', true, 'https://nile.tronscan.org/#/transaction/{txid}')
+         ON CONFLICT DO NOTHING`,
+      );
+      await owner.query(
+        `INSERT INTO assets (id, chain_id, symbol, kind, decimals)
+         VALUES ('asset_trx_tron_nile', 'tron-nile', 'TRX', 'native', 6) ON CONFLICT DO NOTHING`,
+      );
+      await owner.query('SAVEPOINT s');
+      expect(
+        await errorMessage(
+          owner.query(
+            `INSERT INTO ledger_entries (id, txn_group_id, account_id, direction, amount_base, asset_id, event_type, source_type, source_id)
+             VALUES ($1, $2, $3, 'debit', 5, 'asset_trx_tron_nile', 'adjustment', 'test', $2)`,
+            [`led_${newGroup()}`, newGroup(), acct.cryptoA],
+          ),
+        ),
+      ).toMatch(/is not on the account's chain/);
+      await owner.query('ROLLBACK TO SAVEPOINT s');
+      expect(
+        await sqlState(
+          owner.query(
+            `INSERT INTO ledger_entries (id, txn_group_id, account_id, direction, amount_minor, event_type, source_type, source_id)
+             VALUES ($1, $2, $3, 'debit', 5, 'misc', 'test', $2)`,
+            [`led_${newGroup()}`, newGroup(), acct.usdA],
+          ),
         ),
       ).toBe('23514');
     });
@@ -369,7 +421,7 @@ describe('GD-68: the balance check reads public.ledger_entries, whatever the ses
       const outcome = await commitOutcome(attacker, async () => {
         await attacker.query(
           `INSERT INTO public.ledger_entries (id, txn_group_id, account_id, direction, amount_minor, event_type, source_type, source_id)
-           VALUES ($1, $2, $3, 'debit', 999, 'shadow', 'test', $2)`,
+           VALUES ($1, $2, $3, 'debit', 999, 'adjustment', 'test', $2)`,
           [`led_${newGroup()}`, g, acct.usdA],
         );
       });
@@ -387,7 +439,7 @@ describe('GD-68: the balance check reads public.ledger_entries, whatever the ses
       await lab.query(shadow);
       await lab.query(
         `INSERT INTO public.ledger_entries (id, txn_group_id, account_id, direction, amount_minor, event_type, source_type, source_id)
-         VALUES ($1, $2, $3, 'debit', 999, 'shadow', 'test', $2)`,
+         VALUES ($1, $2, $3, 'debit', 999, 'adjustment', 'test', $2)`,
         [`led_${newGroup()}`, newGroup(), acct.usdA],
       );
       // Fire the deferred check now instead of at COMMIT.

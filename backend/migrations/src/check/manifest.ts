@@ -79,9 +79,19 @@ export const MIGRATION_FILES = [
   '002_money_in_core.sql',
   '003_ledger.sql',
   '004_events_outbox.sql',
+  '005_ledger_hardening.sql',
 ] as const;
 
 export type MigrationFile = (typeof MIGRATION_FILES)[number];
+
+/**
+ * Tables a migration may act on although an earlier one created them. A
+ * statement on any other table must be in the file that creates the table
+ * (round-2 verifier N26: a trigger slipped onto the ledger from 004).
+ */
+export const ALTERS: Readonly<Partial<Record<MigrationFile, readonly string[]>>> = {
+  '005_ledger_hardening.sql': ['ledger_entries'],
+};
 
 /**
  * app_rw privilege classes (operator decision 2026-10-14; R and the
@@ -181,6 +191,7 @@ export const FUNCTIONS = [
   'raise_append_only',
   'ensure_monthly_partitions',
   'assert_group_balanced',
+  'assert_leg_matches_account',
 ] as const;
 
 export const PINNED_SEARCH_PATH = 'public, pg_temp';
@@ -201,6 +212,7 @@ export const PINNED_STATEMENTS: Readonly<Record<string, string>> = {
   raise_append_only: '994e36e27b3533b2',
   ensure_monthly_partitions: '4c9523d116bd0efa',
   assert_group_balanced: '2c362941e7f81171',
+  assert_leg_matches_account: 'df16b53f5e99d09b',
 };
 
 /**
