@@ -5,7 +5,7 @@
  * chart is a refusal, never a silent reuse.
  */
 import { newId } from '@gateway/shared';
-import type { AccountSpec } from './chart.js';
+import { chartSpecForCode, type AccountSpec } from './chart.js';
 import { str, strOrNull, type Queryable } from './db.js';
 import { LedgerError } from './errors.js';
 
@@ -17,6 +17,22 @@ export interface ResolvedAccount {
 }
 
 export async function resolveAccount(tx: Queryable, spec: AccountSpec): Promise<ResolvedAccount> {
+  // Only the chart mints accounts: the spec must be exactly what the chart
+  // gives its code. A hand-built spec could poison a code for good, since
+  // app_rw cannot update ledger_accounts.
+  const derived = chartSpecForCode(spec.code);
+  if (
+    derived === undefined ||
+    derived.type !== spec.type ||
+    derived.currencyMode !== spec.currencyMode ||
+    derived.merchantId !== spec.merchantId ||
+    derived.chainId !== spec.chainId
+  ) {
+    throw new LedgerError(
+      'account_mismatch',
+      `${spec.code} is not a chart account with these attributes`,
+    );
+  }
   await tx.query(
     `INSERT INTO ledger_accounts (id, code, type, merchant_id, chain_id, currency_mode)
      VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (code) DO NOTHING`,
@@ -83,9 +99,15 @@ export async function accountById(tx: Queryable, id: string): Promise<ResolvedAc
 export async function assetInfo(
   tx: Queryable,
   assetId: string,
-): Promise<{ chainId: string; decimals: number; kind: string; symbol: string }> {
+): Promise<{
+  chainId: string;
+  decimals: number;
+  kind: string;
+  symbol: string;
+  isStablecoin: boolean;
+}> {
   const result = await tx.query(
-    `SELECT chain_id, decimals, kind, symbol FROM assets WHERE id = $1`,
+    `SELECT chain_id, decimals, kind, symbol, is_stablecoin FROM assets WHERE id = $1`,
     [assetId],
   );
   const row = result.rows[0];
@@ -98,6 +120,7 @@ export async function assetInfo(
     decimals,
     kind: str(row, 'kind'),
     symbol: str(row, 'symbol'),
+    isStablecoin: (row as Record<string, unknown>)['is_stablecoin'] === true,
   };
 }
 
@@ -107,13 +130,13 @@ export async function nativeAssetOf(
   chainId: string,
 ): Promise<{ id: string; decimals: number; symbol: string }> {
   const result = await tx.query(
-    `SELECT id, decimals, symbol FROM assets WHERE chain_id = $1 AND kind = 'native'`,
+    `SELECT id, decimals, symbol FROM assets WHERE chain_id = $1 AND kind = 'native' AND enabled`,
     [chainId],
   );
   if (result.rows.length !== 1) {
     throw new LedgerError(
       'unknown_asset',
-      `chain ${chainId} has ${result.rows.length} native assets, expected 1`,
+      `chain ${chainId} has ${result.rows.length} enabled native assets, expected 1`,
     );
   }
   const row = result.rows[0];

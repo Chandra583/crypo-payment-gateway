@@ -1,12 +1,18 @@
 /**
  * A small seeded generator for the property tests (operator decision
  * 2026-10-14: no new test dependency). mulberry32: fast, deterministic, good
- * enough for test inputs, never for anything secret. Every property test
- * prints its seed; set LEDGER_PROPERTY_SEED to replay a failure.
+ * enough for test inputs, never for anything secret. The seed is in every
+ * property test's title (so in any failure) and db-gate.sh logs it for every
+ * run; set LEDGER_PROPERTY_SEED to replay one.
  */
 export function seedFromEnv(): number {
   const fixed = process.env['LEDGER_PROPERTY_SEED'];
-  if (fixed !== undefined && /^[0-9]+$/.test(fixed)) return Number(fixed) >>> 0;
+  if (fixed !== undefined && fixed !== '') {
+    // A typo must not silently become a random run that cannot reproduce the failure.
+    if (!/^[0-9]{1,10}$/.test(fixed) || Number(fixed) > 0xffffffff)
+      throw new RangeError(`LEDGER_PROPERTY_SEED must be an integer in 0..4294967295`);
+    return Number(fixed);
+  }
   return (Date.now() ^ 0x5eed1e5) >>> 0;
 }
 

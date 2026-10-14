@@ -2,6 +2,7 @@
  * Owner-inserted catalog and parent rows the ledger needs (chains and assets
  * are read-only to app_rw; payments carry the merchant R3 bills).
  */
+import { randomInt } from 'node:crypto';
 import { newId, newUlid } from '@gateway/shared';
 import type { Client } from './connection.js';
 
@@ -63,3 +64,48 @@ export async function makePayment(owner: Client, m: Merchant): Promise<string> {
 }
 
 export const ulid = newUlid;
+
+/**
+ * A sweep of `payment` on `chain`, as the sweeper would record it: the R3
+ * amount sources (`gas_cost_native`, `gas_cost_usd_minor`, 04-lld §3.3).
+ */
+export async function makeSweep(
+  owner: Client,
+  m: Merchant,
+  payment: string,
+  chain: string,
+  gasCostNative: bigint,
+  gasCostUsdMinor: bigint,
+): Promise<string> {
+  const family = chain === TRON ? 'tron' : 'evm';
+  const address = newId('deposit_addresses');
+  const destination = newId('payout_destinations');
+  const sweep = newId('sweeps');
+  const index = randomInt(1, 2 ** 31);
+  await owner.query(
+    `INSERT INTO deposit_addresses (id, chain_family, address, derivation_path, derivation_index, merchant_id, status,
+       assigned_payment_id)
+     VALUES ($1, $2, $3, $4, $5, $6, 'assigned', $7)`,
+    [address, family, `addr-${address}`, `m/44'/60'/0'/0/${index}`, index, m.merchant, payment],
+  );
+  await owner.query(
+    `INSERT INTO payout_destinations (id, merchant_id, chain_family, address, status) VALUES ($1, $2, $3, $4, 'active')`,
+    [destination, m.merchant, family, `dest-${destination}`],
+  );
+  await owner.query(
+    `INSERT INTO sweeps (id, payment_id, merchant_id, chain_id, from_deposit_address_id, to_payout_destination_id,
+       gas_cost_native, gas_cost_usd_minor)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [
+      sweep,
+      payment,
+      m.merchant,
+      chain,
+      address,
+      destination,
+      gasCostNative.toString(),
+      gasCostUsdMinor.toString(),
+    ],
+  );
+  return sweep;
+}

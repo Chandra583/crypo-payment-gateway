@@ -10,9 +10,10 @@
  */
 export const PACKAGE_NAME = '@gateway/ledger';
 
-export { chart, type AccountSpec } from './chart.js';
-export { resolveAccount, type ResolvedAccount } from './accounts.js';
-export { postGroup, type Amount, type Group, type Leg, type PostResult } from './post.js';
+// The write API is R1–R9 only (rules.ts). The group writer and account
+// resolution stay internal so nothing else can post (04-lld §3.3).
+export { chart, chartSpecForCode, type AccountSpec, type ChartRef } from './chart.js';
+export type { Amount, PostResult } from './post.js';
 export {
   gasRebillUsdMinor,
   postAdjustment,

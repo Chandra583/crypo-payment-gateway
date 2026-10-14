@@ -48,6 +48,11 @@ export interface GasCostDto {
   readonly dedupe_key: string;
 }
 
+const RFC3339 =
+  /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$/;
+const EARLIEST_QUOTE_MS = Date.UTC(2020, 0, 1);
+const LATEST_QUOTE_MS = Date.UTC(2100, 0, 1);
+
 const fail = (message: string): never => {
   throw new LedgerError('invalid_input', `gas_cost DTO: ${message}`);
 };
@@ -105,8 +110,18 @@ export function parseGasCostDto(input: unknown): GasCostDto {
   if (quote['currency'] !== 'USD') fail("usd_quote.currency must be 'USD'");
   if (quote['source'] !== 'pricing') fail("usd_quote.source must be 'pricing'");
   const quotedAt = text(quote, 'quoted_at');
-  if (Number.isNaN(Date.parse(quotedAt))) fail('usd_quote.quoted_at is not a timestamp');
+  // RFC 3339 with an explicit offset, within a plausible range: "1" or
+  // "9999-12-31" parse as dates but are not quote timestamps.
+  if (!RFC3339.test(quotedAt)) fail('usd_quote.quoted_at is not an RFC 3339 timestamp');
+  const quotedMs = Date.parse(quotedAt);
+  if (Number.isNaN(quotedMs) || quotedMs < EARLIEST_QUOTE_MS || quotedMs > LATEST_QUOTE_MS) {
+    fail('usd_quote.quoted_at is out of range');
+  }
   const price = unsigned(quote['price_minor_units'], 'usd_quote.price_minor_units');
+  // A zero price would post the spend without its re-bill and block any
+  // corrected re-delivery for the sweep (the post-once key is taken).
+  if (price === 0n) fail('usd_quote.price_minor_units must be positive');
+  if (new Set(legs.map((l) => l.txid)).size !== legs.length) fail('legs repeat a txid');
   return {
     v: 1,
     event_id: eventId,

@@ -75,3 +75,76 @@ export const chart = {
   adjClearing: () => platformUsd('adj.clearing', 'contra'),
   adjClearingCrypto: (chainId: string) => chainCrypto('adj.clearing', 'contra', chainId),
 } as const;
+
+/**
+ * The chart spec a code denotes, or undefined for a code outside the chart.
+ * `resolveAccount` re-derives every spec through this, so an account can only
+ * ever be minted with the attributes the chart gives its code.
+ */
+export function chartSpecForCode(code: string): AccountSpec | undefined {
+  const [name, suffix, ...rest] = code.split(':');
+  if (rest.length > 0 || name === undefined) return undefined;
+  try {
+    if (suffix === undefined) {
+      const platform: Record<string, () => AccountSpec> = {
+        'rev.subscription': chart.revSubscription,
+        'rev.fees': chart.revFees,
+        'rev.gas_recovery': chart.revGasRecovery,
+        'cash.stripe': chart.cashStripe,
+        'exp.writeoff': chart.expWriteoff,
+        'adj.clearing': chart.adjClearing,
+      };
+      return platform[name]?.();
+    }
+    const scoped: Record<string, (id: string) => AccountSpec> = {
+      'ar.fees': chart.arFees,
+      'ar.gas': chart.arGas,
+      'liab.credits': chart.liabCredits,
+      'cash.stablecoin': chart.cashStablecoin,
+      gas_wallet: chart.gasWallet,
+      'exp.gas': chart.expGas,
+      'adj.clearing': chart.adjClearingCrypto,
+    };
+    return scoped[name]?.(suffix);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * An account named the only way R8 may name one: a chart row plus its scope.
+ * `adj.clearing` is absent on purpose (it is R8's own counter-account).
+ */
+export type ChartRef =
+  | { readonly account: 'arFees' | 'arGas' | 'liabCredits'; readonly merchantId: string }
+  | { readonly account: 'cashStablecoin' | 'gasWallet' | 'expGas'; readonly chainId: ChainKey }
+  | {
+      readonly account:
+        'revSubscription' | 'revFees' | 'revGasRecovery' | 'cashStripe' | 'expWriteoff';
+    };
+
+export function specOf(ref: ChartRef): AccountSpec {
+  switch (ref.account) {
+    case 'arFees':
+    case 'arGas':
+    case 'liabCredits':
+      return chart[ref.account](ref.merchantId);
+    case 'cashStablecoin':
+    case 'gasWallet':
+    case 'expGas':
+      return chart[ref.account](ref.chainId);
+    case 'revSubscription':
+    case 'revFees':
+    case 'revGasRecovery':
+    case 'cashStripe':
+    case 'expWriteoff':
+      return chart[ref.account]();
+    default:
+      throw new LedgerError('invalid_input', `not a chart account: ${JSON.stringify(ref)}`);
+  }
+}
+
+/** Accounts whose balance a rule bounds (R6b, R7, R9): postings to them serialise. */
+export function isBalanceBounded(code: string): boolean {
+  return code.startsWith('ar.') || code.startsWith('liab.credits:');
+}

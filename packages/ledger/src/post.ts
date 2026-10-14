@@ -1,19 +1,27 @@
 /**
- * The one write path into `ledger_entries` (04-lld §3.3–§3.4). A group's legs
- * are validated in memory (positive, unit-matched, balanced per unit), then
- * written by ONE parameterised INSERT inside a savepoint:
+ * The one write path into `ledger_entries` (04-lld §3.3–§3.4). Internal: the
+ * public API is the R1–R9 functions in rules.ts, each of which runs inside
+ * `withPosting`:
  *
- * - every leg new        → `posted`
- * - every leg there      → `already_posted` (a replay; checked leg by leg)
- * - some new, some there → the savepoint is rolled back and the call refuses
+ * - one posting at a time per connection (a second concurrent call on the
+ *   same client is refused: savepoints and advisory locks are per session);
+ * - inside the caller's transaction (a savepoint, refused in autocommit), at
+ *   READ COMMITTED or SERIALIZABLE (the balance-bounded rules read a derived
+ *   balance after a lock; REPEATABLE READ would read a stale snapshot);
+ * - all or nothing: any failure rolls back to the savepoint, so account rows,
+ *   locks' effects and partial inserts never survive a refusal, and the
+ *   caller's transaction stays usable.
  *
- * The savepoint is also the in-transaction contract: outside a transaction
- * block Postgres refuses it (25P01), so a caller cannot post in autocommit.
- * The database stays the last word: the §3.4 trigger re-checks balance at
- * COMMIT and migration 005 re-checks the amount form per leg.
+ * `postGroup` validates a group in memory (positive bigint amounts, unit
+ * matched, balanced per unit), locks the balance-bounded accounts in code
+ * order, then writes all legs with ONE parameterised INSERT: every leg new →
+ * `posted`; every leg present → a replay, checked leg by leg (`already_posted`);
+ * a mix → `partial_replay`. The §3.4 trigger re-checks balance at COMMIT and
+ * migration 005 re-checks each leg's form.
  */
 import { isLedgerEventType, newUlid, type LedgerEventType } from '@gateway/shared';
 import { assetInfo, type ResolvedAccount } from './accounts.js';
+import { isBalanceBounded } from './chart.js';
 import { str, strOrNull, type Queryable } from './db.js';
 import { LedgerError } from './errors.js';
 
@@ -47,6 +55,63 @@ export type PostResult =
 
 const BIGINT_MAX = 9_223_372_036_854_775_807n;
 const NUMERIC_78_LIMIT = 10n ** 78n;
+const ISOLATION_LEVELS = new Set(['read committed', 'serializable']);
+const busy = new WeakSet<Queryable>();
+
+/** Runs one rule as an all-or-nothing step of the caller's transaction (see the module comment). */
+export async function withPosting<T>(tx: Queryable, fn: () => Promise<T>): Promise<T> {
+  if (busy.has(tx)) {
+    throw new LedgerError('invalid_input', 'one posting at a time per connection');
+  }
+  busy.add(tx);
+  try {
+    try {
+      await tx.query('SAVEPOINT gateway_ledger_post');
+    } catch (error) {
+      if ((error as { code?: string }).code === '25P01') {
+        throw new LedgerError(
+          'invalid_input',
+          "postings run inside the caller's transaction (04-lld §3.3)",
+        );
+      }
+      throw error;
+    }
+    try {
+      const level = await tx.query(`SELECT current_setting('transaction_isolation') AS level`);
+      const isolation = str(level.rows[0], 'level');
+      if (!ISOLATION_LEVELS.has(isolation)) {
+        throw new LedgerError(
+          'invalid_input',
+          `postings need READ COMMITTED or SERIALIZABLE, not ${isolation}`,
+        );
+      }
+      const result = await fn();
+      await tx.query('RELEASE SAVEPOINT gateway_ledger_post');
+      return result;
+    } catch (error) {
+      try {
+        await tx.query('ROLLBACK TO SAVEPOINT gateway_ledger_post');
+        await tx.query('RELEASE SAVEPOINT gateway_ledger_post');
+      } catch {
+        // The connection itself failed; the caller's transaction is gone anyway.
+      }
+      throw error;
+    }
+  } finally {
+    busy.delete(tx);
+  }
+}
+
+/**
+ * Takes transaction advisory locks on the balance-bounded accounts among
+ * `codes`, in code order (one global order, so no lock cycle between rules).
+ * `app_rw` has no UPDATE on `ledger_accounts`, so a row lock is unavailable.
+ */
+export async function lockBalanceBounded(tx: Queryable, codes: readonly string[]): Promise<void> {
+  for (const code of [...new Set(codes.filter(isBalanceBounded))].sort()) {
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [code]);
+  }
+}
 
 const unitOf = (a: Amount): string => (a.unit === 'usd' ? 'USD' : a.assetId);
 const valueOf = (a: Amount): bigint => (a.unit === 'usd' ? a.minor : a.base);
@@ -72,7 +137,12 @@ async function validate(tx: Queryable, group: Group): Promise<void> {
         'reversal_of is set exactly on entry_reversed legs (R9)',
       );
     }
-    const value = valueOf(leg.amount);
+    // Types are not enforced at run time: a string or number amount would be
+    // cast (and rounded half-up) by Postgres, so anything but a bigint is refused.
+    const value: unknown = valueOf(leg.amount);
+    if (typeof value !== 'bigint') {
+      throw new LedgerError('invalid_input', `leg amounts are bigint, got ${typeof value}`);
+    }
     if (value <= 0n)
       throw new LedgerError('invalid_input', `leg amounts are positive, got ${value}`);
     if (leg.amount.unit === 'usd') {
@@ -128,20 +198,13 @@ async function validate(tx: Queryable, group: Group): Promise<void> {
   }
 }
 
-/** Writes one balanced group; see the module comment for the three outcomes. */
+/** Writes one balanced group. Must run inside `withPosting`. */
 export async function postGroup(tx: Queryable, group: Group): Promise<PostResult> {
   await validate(tx, group);
-  try {
-    await tx.query('SAVEPOINT gateway_ledger_post');
-  } catch (error) {
-    if ((error as { code?: string }).code === '25P01') {
-      throw new LedgerError(
-        'invalid_input',
-        "postings run inside the caller's transaction (04-lld §3.3)",
-      );
-    }
-    throw error;
-  }
+  await lockBalanceBounded(
+    tx,
+    group.legs.map((l) => l.account.code),
+  );
   const txnGroupId = newUlid();
   const ids = group.legs.map(() => `led_${newUlid()}`);
   const column = <T>(pick: (leg: Leg) => T): T[] => group.legs.map(pick);
@@ -168,13 +231,9 @@ export async function postGroup(tx: Queryable, group: Group): Promise<PostResult
     ],
   );
   const count = inserted.rows.length;
-  if (count === group.legs.length) {
-    await tx.query('RELEASE SAVEPOINT gateway_ledger_post');
-    return { status: 'posted', txnGroupId, legIds: ids };
-  }
-  await tx.query('ROLLBACK TO SAVEPOINT gateway_ledger_post');
-  await tx.query('RELEASE SAVEPOINT gateway_ledger_post');
+  if (count === group.legs.length) return { status: 'posted', txnGroupId, legIds: ids };
   if (count > 0) {
+    // withPosting rolls the inserted legs back with everything else.
     throw new LedgerError(
       'partial_replay',
       `${count} of ${group.legs.length} legs were new; nothing was posted`,
@@ -191,26 +250,36 @@ async function replayOf(tx: Queryable, group: Group): Promise<PostResult> {
     const found =
       leg.reversalOf === undefined
         ? await tx.query(
-            `SELECT id, txn_group_id, amount_minor, amount_base, asset_id FROM ledger_entries
+            `SELECT id, txn_group_id, amount_minor::text AS amount_minor, amount_base::text AS amount_base, asset_id,
+                    source_type, description
+               FROM ledger_entries
               WHERE event_type = $1 AND source_id = $2 AND account_id = $3 AND direction = $4 AND reversal_of IS NULL`,
             [leg.eventType, group.sourceId, leg.account.id, leg.direction],
           )
         : await tx.query(
-            `SELECT id, txn_group_id, amount_minor, amount_base, asset_id FROM ledger_entries WHERE reversal_of = $1`,
+            `SELECT id, txn_group_id, amount_minor::text AS amount_minor, amount_base::text AS amount_base, asset_id,
+                    source_type, description
+               FROM ledger_entries WHERE reversal_of = $1`,
             [leg.reversalOf],
           );
     const row = found.rows[0];
     if (row === undefined)
       throw new LedgerError('replay_mismatch', 'a conflicting leg could not be found');
-    const same =
+    const sameAmount =
       leg.amount.unit === 'usd'
         ? strOrNull(row, 'amount_minor') === leg.amount.minor.toString()
         : strOrNull(row, 'amount_base') === leg.amount.base.toString() &&
           strOrNull(row, 'asset_id') === leg.amount.assetId;
-    if (!same) {
+    // A reversal requested again under another approval is still the same
+    // reversal, so R9 legs are matched without their description.
+    const sameSource =
+      str(row, 'source_type') === group.sourceType &&
+      (leg.reversalOf !== undefined ||
+        strOrNull(row, 'description') === (group.description ?? null));
+    if (!sameAmount || !sameSource) {
       throw new LedgerError(
         'replay_mismatch',
-        `${group.sourceId}: a replay with a different amount on ${leg.account.code}`,
+        `${group.sourceId}: a different posting on ${leg.account.code}`,
       );
     }
     groups.add(str(row, 'txn_group_id'));

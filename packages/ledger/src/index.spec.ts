@@ -4,17 +4,18 @@ import {
   PACKAGE_NAME,
   basisPointsFloor,
   chart,
+  chartSpecForCode,
   gasRebillUsdMinor,
   LedgerError,
   mulDivFloor,
   parseGasCostDto,
   parseUnsigned,
-  postGroup,
   scaleOf,
-  type Leg,
   type Queryable,
-  type ResolvedAccount,
 } from './index.js';
+import type { ResolvedAccount } from './accounts.js';
+import { specOf } from './chart.js';
+import { postGroup, withPosting, type Leg } from './post.js';
 import { prng, seedFromEnv } from './testing/prng.js';
 
 const SEED = seedFromEnv();
@@ -99,6 +100,44 @@ describe('chart of accounts (04-lld §3.2)', () => {
     expect(() => chart.arFees('mer_bad')).toThrow(LedgerError);
     expect(() => chart.expGas('solana')).toThrow(LedgerError);
   });
+  it('every chart account round-trips through its code, and nothing else is a chart code', () => {
+    const specs = [
+      chart.arFees(mer),
+      chart.arGas(mer),
+      chart.liabCredits(mer),
+      chart.revSubscription(),
+      chart.revFees(),
+      chart.revGasRecovery(),
+      chart.cashStripe(),
+      chart.expWriteoff(),
+      chart.adjClearing(),
+      chart.cashStablecoin('bsc'),
+      chart.gasWallet('tron'),
+      chart.expGas('ethereum'),
+      chart.adjClearingCrypto('polygon'),
+    ];
+    for (const spec of specs) expect(chartSpecForCode(spec.code)).toEqual(spec);
+    for (const code of [
+      'treasury',
+      'rev.fees:bsc',
+      `ar.fees:${mer}:x`,
+      'ar.fees',
+      'ar.fees:mer_bad',
+      'gas_wallet:solana',
+      `gas_wallet:${mer}`,
+      `cash.stripe:${mer}`,
+      '',
+    ]) {
+      expect(chartSpecForCode(code), code).toBeUndefined();
+    }
+  });
+  it('an R8 target names a chart row; a hand-built one is refused', () => {
+    expect(specOf({ account: 'arGas', merchantId: mer })).toEqual(chart.arGas(mer));
+    expect(specOf({ account: 'gasWallet', chainId: 'tron' })).toEqual(chart.gasWallet('tron'));
+    expect(specOf({ account: 'expWriteoff' })).toEqual(chart.expWriteoff());
+    expect(() => specOf({ account: 'adjClearing' } as never)).toThrow(LedgerError);
+    expect(() => specOf({ account: 'arGas', merchantId: 'mer_bad' })).toThrow(LedgerError);
+  });
 });
 
 const validDto = () => {
@@ -161,21 +200,79 @@ describe('gas_cost DTO (02-lld §7.3, frozen)', () => {
       { legs: [{ purpose: 'tip', txid: '0x1', native_base_units: '310000000000000' }] },
     ],
     ['no legs', { legs: [] }],
-  ])('rejects %s', (_name, patch) => {
+    [
+      'a zero price',
+      {
+        usd_quote: {
+          price_minor_units: '0',
+          currency: 'USD',
+          source: 'pricing',
+          quoted_at: '2026-10-01T00:00:00Z',
+        },
+      },
+    ],
+    ...[
+      '1',
+      '2026-10-01',
+      '2026-10-01T00:00:00',
+      '1999-01-01T00:00:00Z',
+      '9999-12-31T00:00:00Z',
+    ].map((quotedAt) => [
+      `quoted_at ${quotedAt}`,
+      {
+        usd_quote: {
+          price_minor_units: '1',
+          currency: 'USD',
+          source: 'pricing',
+          quoted_at: quotedAt,
+        },
+      },
+    ]),
+    [
+      'a repeated txid',
+      {
+        legs: [
+          { purpose: 'gas_topup', txid: '0xabc', native_base_units: '300000000000000' },
+          { purpose: 'collect', txid: '0xabc', native_base_units: '10000000000000' },
+        ],
+      },
+    ],
+  ] as [string, Record<string, unknown>][])('rejects %s', (_name, patch) => {
     expect(() => parseGasCostDto({ ...validDto(), ...patch })).toThrow(LedgerError);
   });
 });
 
-/** A connection that answers the asset lookup and records every statement. */
-function fakeTx(assetChain: string): Queryable & { sql: string[] } {
+/** A connection that answers the asset and isolation lookups and records every statement. */
+function fakeTx(
+  assetChain: string,
+  isolation = 'read committed',
+  savepoint: 'ok' | 'no transaction' = 'ok',
+): Queryable & { sql: string[] } {
   const sql: string[] = [];
   return {
     sql,
     query(text: string) {
       sql.push(text);
+      if (text.startsWith('SAVEPOINT') && savepoint === 'no transaction') {
+        return Promise.reject(
+          Object.assign(new Error('SAVEPOINT can only be used in transaction blocks'), {
+            code: '25P01',
+          }),
+        );
+      }
       const rows = text.startsWith('SELECT chain_id, decimals')
-        ? [{ chain_id: assetChain, decimals: 6, kind: 'erc20', symbol: 'USDC' }]
-        : [];
+        ? [
+            {
+              chain_id: assetChain,
+              decimals: 6,
+              kind: 'erc20',
+              symbol: 'USDC',
+              is_stablecoin: true,
+            },
+          ]
+        : text.includes('transaction_isolation')
+          ? [{ level: isolation }]
+          : [];
       return Promise.resolve({ rows, rowCount: rows.length });
     },
   };
@@ -270,6 +367,25 @@ describe('postGroup refuses before touching the database', () => {
       'invalid_input',
     );
   });
+  it('an amount that is not a bigint (Postgres would cast and round it)', async () => {
+    const as = (minor: unknown): Leg => ({
+      account: a,
+      direction: 'debit',
+      amount: { unit: 'usd', minor: minor as bigint },
+      eventType: 'adjustment',
+    });
+    for (const minor of ['5', 5, 4.6, null]) {
+      const tx = fakeTx('bsc');
+      await expect(
+        postGroup(tx, {
+          sourceType: 'audit_log',
+          sourceId: 'aud_x',
+          legs: [as(minor), leg(b, 'credit', 5n)],
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_input' });
+      expect(tx.sql.filter((q) => q.includes('INSERT'))).toEqual([]);
+    }
+  });
   it('a missing source', async () => {
     const tx = fakeTx('bsc');
     await expect(
@@ -281,5 +397,51 @@ describe('postGroup refuses before touching the database', () => {
     ).rejects.toMatchObject({
       code: 'invalid_input',
     });
+  });
+});
+
+describe('withPosting: one all-or-nothing step of the caller transaction', () => {
+  const ok = () => Promise.resolve('ran');
+  it('runs inside a savepoint and releases it', async () => {
+    const tx = fakeTx('bsc');
+    await expect(withPosting(tx, ok)).resolves.toBe('ran');
+    expect(tx.sql[0]).toBe('SAVEPOINT gateway_ledger_post');
+    expect(tx.sql.at(-1)).toBe('RELEASE SAVEPOINT gateway_ledger_post');
+  });
+  it('refuses autocommit (no transaction to join)', async () => {
+    await expect(
+      withPosting(fakeTx('bsc', 'read committed', 'no transaction'), ok),
+    ).rejects.toMatchObject({
+      code: 'invalid_input',
+    });
+  });
+  it('refuses REPEATABLE READ and READ UNCOMMITTED; accepts SERIALIZABLE', async () => {
+    for (const level of ['repeatable read', 'read uncommitted']) {
+      const tx = fakeTx('bsc', level);
+      await expect(withPosting(tx, ok)).rejects.toMatchObject({ code: 'invalid_input' });
+      expect(tx.sql).toContain('ROLLBACK TO SAVEPOINT gateway_ledger_post');
+    }
+    await expect(withPosting(fakeTx('bsc', 'serializable'), ok)).resolves.toBe('ran');
+  });
+  it('a second posting on the same connection while one is in flight is refused', async () => {
+    const tx = fakeTx('bsc');
+    let release: () => void = () => undefined;
+    const first = withPosting(
+      tx,
+      () => new Promise<string>((resolve) => (release = () => resolve('first'))),
+    );
+    await expect(withPosting(tx, ok)).rejects.toMatchObject({ code: 'invalid_input' });
+    release();
+    await expect(first).resolves.toBe('first');
+    await expect(withPosting(tx, ok)).resolves.toBe('ran');
+  });
+  it('a failure rolls back to the savepoint and rethrows the original error', async () => {
+    const tx = fakeTx('bsc');
+    const boom = new LedgerError('unbalanced', 'x');
+    await expect(withPosting(tx, () => Promise.reject(boom))).rejects.toBe(boom);
+    expect(tx.sql.slice(-2)).toEqual([
+      'ROLLBACK TO SAVEPOINT gateway_ledger_post',
+      'RELEASE SAVEPOINT gateway_ledger_post',
+    ]);
   });
 });
