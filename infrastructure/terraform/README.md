@@ -32,6 +32,7 @@ Skeleton only: **nothing here has been applied**, and nothing is applied by an a
 | Domain and certificates | GD-04; hostnames and certificate ARNs are placeholders |
 | admin exposure | GD-48 (VPN-only vs IdP proxy + IP allowlist); admin has no public distribution |
 | App-zone egress allow-list | 01-hld.md §9 note 5 and GD-37; app groups may send HTTPS anywhere via NAT for now |
+| Endpoint policies, DNS Firewall | GD-65. Every VPC endpoint in the signer's reach has the default full-access policy, and the VPC resolver is open, so a compromised signer could write to another account's S3 bucket or tunnel data through DNS. Restricting them changes the signer zone, so it waits for an operator ruling. **Must land before the first apply** |
 | Task roles, log groups, images, target groups, Redis AUTH | Arrive with each service's phase |
 | OIDC deploy pipeline | P1.T3.S2 |
 

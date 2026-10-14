@@ -48,7 +48,7 @@ node --test infrastructure/ci/iac-policy/check.test.mjs     # its own tests, no 
 `check.mjs` exits 0 on a pass, 1 on violations (blocks the merge) and 2 when it could not run. It never exits 0 when it could not look. `gate6.sh` exits non-zero on any failed step, a missing tool included.
 
 `gate6.sh` runs these steps:
-0. `check.mjs --source infrastructure/terraform`: override files, provisioners, `removed` / `action` blocks and `data "external"` fail before anything is planned (G3).
+0. `check.mjs --source infrastructure/terraform`: override files, `dynamic` blocks, provisioners (also inside a `removed` block), `action` blocks, `ephemeral` resources and `data "external"` fail before anything is planned (G3). A plain `removed` block is fine.
 1. `terraform fmt -check`.
 2. For dev, sandbox and prod: `init -lockfile=readonly`, `validate`, `plan`, `show -json`. These run on a scratch copy, with a run-time override (local backend, provider skip flags) and dummy AWS variables, so no cloud credential exists anywhere (RULES.md §12.1). Local variable files (`terraform.tfvars(.json)`, `*.auto.tfvars(.json)`) and state are deleted from the copy first, so a developer's real values never reach a plan. Override files never get this far: step 0 fails on any, committed or local.
 3. Trivy `config` at HIGH and CRITICAL, with no network (`--network none`, telemetry and version checks off): it uses the checks built into the pinned image. Terraform runs with `CHECKPOINT_DISABLE=1`; it needs the network only for `init` to fetch the pinned providers.
