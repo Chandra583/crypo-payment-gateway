@@ -5,6 +5,11 @@
 # the gate; nothing here may be downgraded to get green (RULES.md §8.1).
 extends: ['spectral:oas']
 
+# Spectral skips a `field` check when the field is absent, so every rule that
+# requires something starts with a `truthy` on it; otherwise a missing x-scope,
+# a missing $ref or a missing media type passes silently (found by the P1.T7
+# graph-03 review: a new operation with no scope and a text/html 500 passed).
+
 rules:
   # Built-ins promoted to errors.
   operation-operationId: error
@@ -28,7 +33,7 @@ rules:
   gateway-operation-id-camel-case:
     description: operationIds are camelCase (they become client method names).
     severity: error
-    given: '$.paths[*][get,post,patch,put,delete].operationId'
+    given: '$.paths[*][get,post,patch,put,delete,head,options,trace].operationId'
     then:
       function: casing
       functionOptions:
@@ -37,35 +42,53 @@ rules:
   gateway-operation-declares-scope:
     description: Every operation names the scope it requires (03-lld §1.6; CR-10).
     severity: error
-    given: '$.paths[*][get,post,patch,put,delete]'
+    given: '$.paths[*][get,post,patch,put,delete,head,options,trace]'
     then:
-      field: x-scope
-      function: enumeration
-      functionOptions:
-        values: [read, 'write:payments', 'write:payouts', admin, per-event]
+      - field: x-scope
+        function: truthy
+      - field: x-scope
+        function: enumeration
+        functionOptions:
+          values: [read, 'write:payments', 'write:payouts', admin, per-event]
 
   gateway-error-responses-are-shared:
     description: Every 4xx/5xx response is a $ref into components.responses, so one definition carries the problem schema (03-lld §4.3).
     severity: error
     resolved: false
-    given: "$.paths[*][get,post,patch,put,delete].responses[?(@property >= '400' && @property <= '599')]"
+    given: "$.paths[*][get,post,patch,put,delete,head,options,trace].responses[?(@property >= '400' && @property <= '599')]"
     then:
-      field: $ref
-      function: pattern
-      functionOptions:
-        match: '^#/components/responses/'
+      - field: $ref
+        function: truthy
+      - field: $ref
+        function: pattern
+        functionOptions:
+          match: '^#/components/responses/'
+
+  gateway-no-default-response:
+    description: No `default` responses; every status is named, so the error-response rules above see it.
+    severity: error
+    resolved: false
+    given: '$.paths[*][get,post,patch,put,delete,head,options,trace].responses'
+    then:
+      field: default
+      function: undefined
 
   gateway-shared-responses-are-problem-json:
     description: components.responses carry exactly one media type, application/problem+json, whose schema is the Problem document (RFC 9457; RULES.md §5.5).
     severity: error
     resolved: false
-    given: '$.components.responses[*].content'
+    given: '$.components.responses[*]'
     then:
-      - function: length
+      - field: content
+        function: truthy
+      - field: content
+        function: length
         functionOptions:
           min: 1
           max: 1
-      - field: application/problem+json.schema.$ref
+      - field: content.application/problem+json.schema.$ref
+        function: truthy
+      - field: content.application/problem+json.schema.$ref
         function: pattern
         functionOptions:
           match: '^#/components/schemas/Problem$'
@@ -74,7 +97,7 @@ rules:
     description: Every 2xx response declares the X-Request-Id header (03-lld §4.3).
     severity: error
     resolved: false
-    given: "$.paths[*][get,post,patch,put,delete].responses[?(@property >= '200' && @property <= '299')]"
+    given: "$.paths[*][get,post,patch,put,delete,head,options,trace].responses[?(@property >= '200' && @property <= '299')]"
     then:
       field: headers.X-Request-Id
       function: truthy
@@ -84,37 +107,42 @@ rules:
     severity: error
     given: '$.paths[*].post'
     then:
-      field: parameters
-      function: schema
-      functionOptions:
-        schema:
-          type: array
-          contains:
-            type: object
-            properties:
-              name:
-                const: Idempotency-Key
-              in:
-                const: header
-            required: [name, in]
+      - field: parameters
+        function: truthy
+      - field: parameters
+        function: schema
+        functionOptions:
+          schema:
+            type: array
+            contains:
+              type: object
+              properties:
+                name:
+                  const: Idempotency-Key
+                in:
+                  const: header
+              required: [name, in]
 
   gateway-money-mutating-creates-require-idempotency-key:
     description: Creates of payments, payment links, invoices, payouts and payout batches REQUIRE the key (03-lld §3).
     severity: error
-    given: '$.paths[/v1/payments,/v1/payment_links,/v1/invoices,/v1/payouts,/v1/payout_batches].post.parameters'
+    given: '$.paths[/v1/payments,/v1/payment_links,/v1/invoices,/v1/payouts,/v1/payout_batches].post'
     then:
-      function: schema
-      functionOptions:
-        schema:
-          type: array
-          contains:
-            type: object
-            properties:
-              name:
-                const: Idempotency-Key
-              required:
-                const: true
-            required: [name, required]
+      - field: parameters
+        function: truthy
+      - field: parameters
+        function: schema
+        functionOptions:
+          schema:
+            type: array
+            contains:
+              type: object
+              properties:
+                name:
+                  const: Idempotency-Key
+                required:
+                  const: true
+              required: [name, required]
 
   gateway-schema-properties-snake-case:
     description: Wire property names are snake_case (03-lld §2 conventions).

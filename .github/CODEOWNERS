@@ -76,3 +76,8 @@
 
 # --- Flow diagrams: the sync rule is a definition-of-done item (PHASES.md §0) ---
 /docs/flow/                         @Chandra583
+# --- API contract + auth substrate (P1.T7): the spec is the /v1 source of truth
+# --- and .spectral.yaml is gate configuration; packages/auth holds request
+# --- signing, the verification order and idempotency (RULES.md §4.4, §5).
+/packages/api-contract/             @Chandra583
+/packages/auth/                     @Chandra583

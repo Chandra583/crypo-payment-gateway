@@ -29,6 +29,8 @@ function signed(overrides: Partial<Parameters<typeof verifyRequest>[0]> = {}) {
     rawBody: body,
     nowSeconds: NOW,
     lookup,
+    clientIp: '203.0.113.9',
+    requiredScope: null,
     ...overrides,
   });
 }
@@ -100,6 +102,14 @@ describe('verifyRequest — the pinned order (03-lld §1.3)', () => {
     expect(ok4.ok && ok6.ok).toBe(true);
   });
 
+  it('4. a key with an allowlist fails closed when the client IP is unknown', async () => {
+    const restricted = { ...record, ipAllowlist: ['203.0.113.0/24'] };
+    const r = await signed({ lookup: fixed(restricted), clientIp: null });
+    expect(r).toMatchObject({ ok: false, slug: 'ip_not_allowed' });
+    // A key without an allowlist does not need the IP.
+    expect((await signed({ clientIp: null })).ok).toBe(true);
+  });
+
   it('5. missing scope ⇒ permission_denied with required_scope', async () => {
     const r = await signed({ requiredScope: 'admin' });
     expect(r).toMatchObject({
@@ -108,6 +118,13 @@ describe('verifyRequest — the pinned order (03-lld §1.3)', () => {
       extensions: { required_scope: 'admin' },
     });
     expect((await signed({ requiredScope: 'write:payments' })).ok).toBe(true);
+  });
+
+  it('the verified key never carries the secret', async () => {
+    const r = await signed();
+    expect(r.ok).toBe(true);
+    expect(JSON.stringify(r)).not.toContain(SECRET);
+    expect(r.ok && 'secret' in r.key).toBe(false);
   });
 });
 
@@ -118,5 +135,22 @@ describe('isIpAllowed', () => {
     expect(isIpAllowed('10.0.0.1', ['garbage', '10.0.0.0/99'])).toBe(false);
     expect(isIpAllowed('10.0.0.1', ['10.0.0.1'])).toBe(true);
     expect(isIpAllowed('not-an-ip', ['0.0.0.0/0'])).toBe(false);
+  });
+
+  it('an empty or non-decimal prefix is malformed, never /0', () => {
+    // Number('') is 0: these once became 0.0.0.0/0 and allowed every address.
+    for (const bad of [
+      '203.0.113.5/',
+      '203.0.113.5/ ',
+      '203.0.113.5/0x0',
+      '203.0.113.5/0b0',
+      '203.0.113.5/1/2',
+    ]) {
+      expect(isIpAllowed('198.51.100.7', [bad])).toBe(false);
+    }
+    expect(isIpAllowed('2001:db8::7', ['2001:db8::1/'])).toBe(false);
+    // '-0' passed the old guard and aborted the process inside BlockList.
+    expect(isIpAllowed('198.51.100.7', ['1.2.3.4/-0'])).toBe(false);
+    expect(isIpAllowed('203.0.113.5', ['203.0.113.0/24'])).toBe(true);
   });
 });

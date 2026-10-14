@@ -7,22 +7,28 @@
  * snapshot; the window is 24 h. Rules:
  *
  *  1. First sight → row `in_flight`, request executes, final response stored →
- *     `completed`. Stored: 2xx and deterministic 4xx. NOT stored: 429 and 5xx
- *     (the retry must re-execute).
+ *     `completed`. Stored: 2xx and the deterministic 4xx, which 03-lld §3 names
+ *     as `validation` and `state_conflict`. NOT stored: 429, 5xx, and 4xx that
+ *     can change on retry (limits, suspension, plan, timeouts): the retry must
+ *     re-execute.
  *  2. Replay, same fingerprint, `completed` → the stored response verbatim with
  *     `Idempotency-Replayed: true`; no handler re-execution.
  *  3. Same key, different fingerprint → 409 `idempotency_conflict`.
  *  4. Same key, still `in_flight` → 409 `idempotency_in_flight` + `Retry-After: 2`;
  *     an `in_flight` row older than the 90 s watchdog is reaped and the replay
  *     re-executes (⚠ exact watchdog value is a DESIGN IV.2 verify item — this
- *     is the design's stated number, configurable).
+ *     is the design's stated number, configurable). Each execution holds the
+ *     token `begin` returned; `complete`/`abandon` act only on the row that
+ *     token still owns, so a slow first execution cannot overwrite or delete
+ *     the row the watchdog handed to its retry.
  *
  * The interface is the contract the `api` service codes against; the in-memory
  * implementation is for tests and single-process use. The Postgres-backed
  * store over `idempotency_keys` (DDL owned by P1.T5) implements the same
  * interface and must pass the same spec (idempotency.spec.ts).
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { ProblemSlug } from '@gateway/shared';
 
 export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
 export const IDEMPOTENCY_REPLAYED_HEADER = 'Idempotency-Replayed';
@@ -44,11 +50,26 @@ export function requestFingerprint(rawBody: string | Uint8Array): string {
   return createHash('sha256').update(rawBody).digest('hex');
 }
 
-/** Rule 1: 2xx and deterministic 4xx are stored; 429 and 5xx never are. */
-export function isStorableStatus(status: number): boolean {
-  if (status >= 200 && status < 300) return true;
-  if (status >= 400 && status < 500) return status !== 429;
+/** The only 4xx problems that are stored: the same request always gets them (03-lld §3 rule 1). */
+export const DETERMINISTIC_PROBLEM_SLUGS: readonly ProblemSlug[] = ['validation', 'state_conflict'];
+
+/** Rule 1: 2xx and the deterministic 4xx are stored; everything else re-executes on retry. */
+export function isStorableResponse(
+  response: Pick<StoredResponse, 'status' | 'problemSlug'>,
+): boolean {
+  if (response.status >= 200 && response.status < 300) return true;
+  if (response.status >= 400 && response.status < 500) {
+    return (
+      response.problemSlug !== undefined &&
+      DETERMINISTIC_PROBLEM_SLUGS.includes(response.problemSlug)
+    );
+  }
   return false;
+}
+
+/** Rule 2: the stored response as replayed — verbatim, plus `Idempotency-Replayed: true`. */
+export function replayResponse(stored: StoredResponse): StoredResponse {
+  return { ...stored, headers: { ...stored.headers, [IDEMPOTENCY_REPLAYED_HEADER]: 'true' } };
 }
 
 export interface IdempotencyScope {
@@ -61,12 +82,19 @@ export interface IdempotencyScope {
 export interface StoredResponse {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
-  /** The exact bytes to replay. */
+  /**
+   * The exact bytes to replay. A create/rotate of an API key or webhook
+   * endpoint returns its one-time secret here; a persistent store must keep
+   * such a body envelope-encrypted like the secret itself (RULES.md §4.12;
+   * how replay treats it is GD-66).
+   */
   readonly body: string;
+  /** The problem slug, for problem responses; decides whether a 4xx is stored. */
+  readonly problemSlug?: ProblemSlug;
 }
 
 export type BeginResult =
-  | { readonly kind: 'first' }
+  | { readonly kind: 'first'; readonly token: string }
   | { readonly kind: 'replay'; readonly response: StoredResponse }
   | { readonly kind: 'conflict' }
   | { readonly kind: 'in_flight'; readonly retryAfterSeconds: number };
@@ -74,17 +102,28 @@ export type BeginResult =
 export interface IdempotencyStore {
   /**
    * Claims the key for this request. `first` means execute the handler and
-   * then call `complete` (or `abandon` on crash/5xx). Every other kind maps to
-   * a response without executing anything.
+   * then call `complete` (or `abandon` on crash/5xx) with the returned token.
+   * Every other kind maps to a response without executing anything; a
+   * `replay` is sent through `replayResponse`.
    */
   begin(scope: IdempotencyScope, rawBody: string | Uint8Array, nowMs: number): Promise<BeginResult>;
-  /** Stores the final response (or drops the row when the status is not storable). */
-  complete(scope: IdempotencyScope, response: StoredResponse, nowMs: number): Promise<void>;
-  /** Drops an `in_flight` row so the next replay re-executes. */
-  abandon(scope: IdempotencyScope): Promise<void>;
+  /**
+   * Stores the final response (or drops the row when it is not storable).
+   * No-op unless `token` still owns the row.
+   */
+  complete(
+    scope: IdempotencyScope,
+    token: string,
+    response: StoredResponse,
+    nowMs: number,
+  ): Promise<void>;
+  /** Drops an `in_flight` row so the next replay re-executes. No-op unless `token` still owns it. */
+  abandon(scope: IdempotencyScope, token: string): Promise<void>;
 }
 
 interface Row {
+  /** The execution that owns this row (from `begin`). */
+  readonly token: string;
   readonly fingerprint: string;
   state: 'in_flight' | 'completed';
   response?: StoredResponse;
@@ -95,16 +134,27 @@ interface Row {
 export interface InMemoryStoreOptions {
   readonly windowMs?: number;
   readonly inFlightWatchdogMs?: number;
+  /** How often `begin` purges expired rows (default 60 s), so memory stays bounded by the window. */
+  readonly purgeIntervalMs?: number;
 }
 
 export class InMemoryIdempotencyStore implements IdempotencyStore {
   private readonly rows = new Map<string, Row>();
   private readonly windowMs: number;
   private readonly watchdogMs: number;
+  private readonly purgeIntervalMs: number;
+  private lastPurgeMs = Number.NEGATIVE_INFINITY;
 
   constructor(options: InMemoryStoreOptions = {}) {
     this.windowMs = options.windowMs ?? IDEMPOTENCY_WINDOW_MS;
     this.watchdogMs = options.inFlightWatchdogMs ?? IN_FLIGHT_WATCHDOG_MS;
+    this.purgeIntervalMs = options.purgeIntervalMs ?? 60_000;
+  }
+
+  /** Drops every row past its window. `begin` calls it at most once per purge interval. */
+  purgeExpired(nowMs: number): void {
+    for (const [k, row] of this.rows) if (row.expiresAtMs <= nowMs) this.rows.delete(k);
+    this.lastPurgeMs = nowMs;
   }
 
   private static key(scope: IdempotencyScope): string {
@@ -126,6 +176,7 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
     rawBody: string | Uint8Array,
     nowMs: number,
   ): BeginResult {
+    if (nowMs - this.lastPurgeMs >= this.purgeIntervalMs) this.purgeExpired(nowMs);
     const k = InMemoryIdempotencyStore.key(scope);
     const fingerprint = requestFingerprint(rawBody);
     const existing = this.rows.get(k);
@@ -143,20 +194,27 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
         this.rows.delete(k);
       }
     }
+    const token = randomUUID();
     this.rows.set(k, {
+      token,
       fingerprint,
       state: 'in_flight',
       createdAtMs: nowMs,
       expiresAtMs: nowMs + this.windowMs,
     });
-    return { kind: 'first' };
+    return { kind: 'first', token };
   }
 
-  complete(scope: IdempotencyScope, response: StoredResponse, _nowMs: number): Promise<void> {
+  complete(
+    scope: IdempotencyScope,
+    token: string,
+    response: StoredResponse,
+    _nowMs: number,
+  ): Promise<void> {
     const k = InMemoryIdempotencyStore.key(scope);
     const row = this.rows.get(k);
-    if (row !== undefined) {
-      if (isStorableStatus(response.status)) {
+    if (row !== undefined && row.token === token && row.state === 'in_flight') {
+      if (isStorableResponse(response)) {
         row.state = 'completed';
         row.response = response;
       } else {
@@ -166,8 +224,10 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
     return Promise.resolve();
   }
 
-  abandon(scope: IdempotencyScope): Promise<void> {
-    this.rows.delete(InMemoryIdempotencyStore.key(scope));
+  abandon(scope: IdempotencyScope, token: string): Promise<void> {
+    const k = InMemoryIdempotencyStore.key(scope);
+    const row = this.rows.get(k);
+    if (row !== undefined && row.token === token && row.state === 'in_flight') this.rows.delete(k);
     return Promise.resolve();
   }
 

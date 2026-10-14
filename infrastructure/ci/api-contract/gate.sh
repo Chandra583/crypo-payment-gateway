@@ -49,12 +49,18 @@ echo '── api-contract · 2/4 generated types match the spec'
 (cd "$PKG" && node scripts/generate.mjs --check) || fail 'src/generated/schema.ts is out of date'
 
 echo "── api-contract · 3/4 breaking-change detection vs $BASE_REF"
+# An unknown base ref must fail, not read as "first introduction" and skip oasdiff.
+git -C "$ROOT" rev-parse --verify --quiet "$BASE_REF^{commit}" >/dev/null ||
+  fail "base ref $BASE_REF is not a commit in this checkout (fetch-depth too shallow?)"
 if git -C "$ROOT" cat-file -e "$BASE_REF:packages/api-contract/openapi.yaml" 2>/dev/null; then
   git -C "$ROOT" show "$BASE_REF:packages/api-contract/openapi.yaml" >"$WORK/base.yaml"
   cp "$PKG/openapi.yaml" "$WORK/head.yaml"
-  # Only BREAKING findings fail: /v1 is additive-only. WARN-level findings print.
+  cp "$ROOT/infrastructure/ci/api-contract/oasdiff-severity.txt" "$WORK/severity.txt"
+  # /v1 is additive-only. oasdiff rates some removals INFO (an optional response
+  # property, an optional response header, an operationId); severity.txt raises
+  # them to ERR so they fail too. Additive changes still pass.
   docker run --rm --platform linux/amd64 -v "$WORK:/specs:ro" "$OASDIFF_IMAGE" \
-    breaking /specs/base.yaml /specs/head.yaml --fail-on ERR ||
+    breaking /specs/base.yaml /specs/head.yaml --fail-on ERR --severity-levels /specs/severity.txt ||
     fail "breaking change in /v1 against $BASE_REF (additive-only, RULES.md §5.1)"
 else
   echo "no openapi.yaml at $BASE_REF — first introduction, nothing to break"

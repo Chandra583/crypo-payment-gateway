@@ -25,7 +25,10 @@ const HEADER = `// GENERATED FROM openapi.yaml — DO NOT EDIT.
 const ast = await openapiTS(specUrl, {
   // 3.1 null-typing is emitted as \`| null\`; enums become string-literal unions.
   alphabetize: false,
-  defaultNonNullable: true,
+  // A property with a `default` is still optional on the wire (the server
+  // applies the default); true would make e.g. PaymentCreateRequest.expires_in
+  // required in the generated types.
+  defaultNonNullable: false,
 });
 const generated = HEADER + astToString(ast);
 

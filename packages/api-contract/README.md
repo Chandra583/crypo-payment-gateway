@@ -17,7 +17,7 @@
 
 | File | Role |
 |---|---|
-| `openapi.yaml` | THE contract. 38 operations under `/v1`; closed enums (payment status, chains, events, scopes, 20 problem slugs) mirrored from `@gateway/shared` |
+| `openapi.yaml` | THE contract. 41 operations under `/v1`; closed enums (payment status, chains, events, scopes, 20 problem slugs) mirrored from `@gateway/shared` |
 | `.spectral.yaml` | Lint ruleset the CI gate runs: operationIds, `/v1` prefix, every 4xx/5xx is the shared problem+json response, every POST declares `Idempotency-Key`, snake_case properties, closed-enum sizes |
 | `CHANGELOG.md` | One entry per spec change, in the same PR — CI refuses a spec diff without a changelog diff |
 | `src/generated/schema.ts` | `openapi-typescript` output, committed; the gate regenerates and diffs (`pnpm run generate:check`) |

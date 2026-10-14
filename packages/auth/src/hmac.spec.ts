@@ -29,9 +29,10 @@ interface Fixture {
   readonly vectors: readonly Vector[];
 }
 
-// vitest runs with the package directory as cwd (pnpm --filter and turbo both do).
+// Resolved from this file, not the cwd, so the test runs the same from any
+// directory (this package compiles to CommonJS, hence __dirname).
 const fixture = JSON.parse(
-  readFileSync(resolve(process.cwd(), 'fixtures/hmac-vectors.json'), 'utf8'),
+  readFileSync(resolve(__dirname, '../fixtures/hmac-vectors.json'), 'utf8'),
 ) as Fixture;
 
 describe('HMAC golden vectors — 03-lld §1.4 (RULES.md §8.5: both paths)', () => {

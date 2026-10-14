@@ -29,8 +29,9 @@ import { describe, expect, it } from 'vitest';
 import { API_VERSION } from './index.js';
 
 type Json = Record<string, unknown>;
-// vitest runs with the package directory as cwd (pnpm --filter and turbo both do).
-const root = process.cwd();
+// Resolved from this file, not the cwd, so the test runs the same from any
+// directory (this package compiles to CommonJS, hence __dirname).
+const root = resolve(__dirname, '..');
 const spec = parse(readFileSync(resolve(root, 'openapi.yaml'), 'utf8')) as Json;
 const components = spec['components'] as Json;
 const schemas = components['schemas'] as Record<string, Json>;
@@ -127,6 +128,54 @@ describe('openapi.yaml — vocabulary equals @gateway/shared', () => {
   });
 });
 
+// ── every operation: a second layer under the Spectral rules ─────────────────
+// Spectral is the gate; these walk the whole spec in the unit lane too, so a
+// rule that stops firing (P1.T7 review: three rules skipped absent fields) is
+// still caught.
+const METHODS = ['get', 'post', 'patch', 'put', 'delete', 'head', 'options', 'trace'];
+const operations = Object.entries(paths).flatMap(([path, item]) =>
+  METHODS.filter((m) => item[m] !== undefined).map((method) => ({
+    path,
+    method,
+    op: item[method] as Json,
+  })),
+);
+const where = (o: { path: string; method: string }) => `${o.method.toUpperCase()} ${o.path}`;
+
+describe('openapi.yaml — every operation', () => {
+  it('declares an allowed x-scope (03-lld §1.6; CR-10)', () => {
+    const allowed = [...API_KEY_SCOPES, 'per-event'];
+    for (const o of operations) expect(allowed, where(o)).toContain(o.op['x-scope']);
+  });
+
+  it('routes every 4xx/5xx to a shared problem response and has no `default` response', () => {
+    for (const o of operations) {
+      const responses = o.op['responses'] as Record<string, Json>;
+      expect(Object.keys(responses), where(o)).not.toContain('default');
+      for (const [code, r] of Object.entries(responses)) {
+        if (Number(code[0]) < 4) continue;
+        expect(r['$ref'], `${where(o)} ${code}`).toMatch(/^#\/components\/responses\//);
+      }
+    }
+  });
+
+  it('every POST that accepts Idempotency-Key declares 400, 409 and Idempotency-Replayed on its 2xx', () => {
+    for (const o of operations.filter((x) => x.method === 'post')) {
+      const params = ((o.op['parameters'] as Json[] | undefined) ?? []).map(
+        (p) => (p['$ref'] as string | undefined) ?? (p['name'] as string),
+      );
+      if (!params.some((p) => /Idempotency/.test(p))) continue;
+      const responses = o.op['responses'] as Record<string, Json>;
+      expect(Object.keys(responses), where(o)).toEqual(expect.arrayContaining(['400', '409']));
+      for (const [code, r] of Object.entries(responses)) {
+        if (!code.startsWith('2')) continue;
+        const headers = (r['headers'] as Json | undefined) ?? {};
+        expect(Object.keys(headers), `${where(o)} ${code}`).toContain('Idempotency-Replayed');
+      }
+    }
+  });
+});
+
 // ── golden pairs ─────────────────────────────────────────────────────────────
 interface Golden {
   readonly name: string;
@@ -205,6 +254,17 @@ describe('golden request/response pairs validate both ways against openapi.yaml'
           const ok = validate(g.request?.body);
           if (g.request?.expect_invalid) expect(ok).toBe(false);
           else expect(ok, JSON.stringify(validate.errors, null, 2)).toBe(true);
+        });
+      }
+
+      if (g.response.status >= 400 && !g.response.expect_invalid) {
+        it('the problem status is the catalog status of its slug (P-02)', () => {
+          const type = (g.response.body as Json | undefined)?.['type'];
+          const slug = typeof type === 'string' ? type.split('/').pop() : undefined;
+          expect(PROBLEM_SLUGS as readonly (string | undefined)[]).toContain(slug);
+          expect(g.response.status).toBe(
+            PROBLEM_CATALOG[slug as (typeof PROBLEM_SLUGS)[number]].status,
+          );
         });
       }
 

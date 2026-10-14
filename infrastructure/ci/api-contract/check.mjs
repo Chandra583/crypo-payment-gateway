@@ -57,8 +57,9 @@ export function run(repoDir, baseRef, headRef) {
   return evaluate(changedPaths(repoDir, baseRef, headRef));
 }
 
-const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
-if (isMain) {
+// Same convention as the other checkers: comparing URLs fails silently (exit 0)
+// when the path goes through a symlink, so the check would never run.
+if (process.argv[1] && process.argv[1].endsWith('check.mjs')) {
   const [base, head = 'HEAD', dir = process.cwd()] = process.argv.slice(2);
   if (!base) {
     process.stderr.write('usage: check.mjs <base-ref> [head-ref] [repo-dir]\n');

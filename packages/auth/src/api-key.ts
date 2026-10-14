@@ -77,10 +77,18 @@ export interface VerifyRequestInput {
   readonly rawBody: RawBody;
   readonly nowSeconds: number;
   readonly lookup: ApiKeyLookup;
-  /** Needed for step 4. Omit to skip the allowlist (e.g. internal callers). */
-  readonly clientIp?: string;
-  /** Needed for step 5. Omit to skip the scope check. */
-  readonly requiredScope?: ApiKeyScope;
+  /**
+   * The request's source IP, for step 4. Always pass it; `null` only when the
+   * caller genuinely has none, and then a key that has an allowlist fails
+   * closed with `ip_not_allowed` (an unknown IP is never "allowed").
+   */
+  readonly clientIp: string | null;
+  /**
+   * The scope the route needs, for step 5. Always pass it; `null` is the
+   * explicit "this route needs no scope" (deny by default, RULES.md §4.10:
+   * forgetting the argument is a type error, not a skipped check).
+   */
+  readonly requiredScope: ApiKeyScope | null;
   readonly windowSeconds?: number;
 }
 
@@ -98,7 +106,13 @@ export type VerifyFailure = {
   readonly extensions?: Readonly<Record<string, unknown>>;
 };
 
-export type VerifyResult = { readonly ok: true; readonly key: ApiKeyRecord } | VerifyFailure;
+/** The verified key as callers see it: everything but the secret, which never leaves this module. */
+export type VerifiedApiKey = Omit<ApiKeyRecord, 'secret'>;
+
+export type VerifyResult = { readonly ok: true; readonly key: VerifiedApiKey } | VerifyFailure;
+
+/** A prefix length: 1–3 decimal digits and nothing else (`Number('')` is 0, so never trust Number alone). */
+const PREFIX_RE = /^\d{1,3}$/;
 
 /** True iff `ip` falls inside any CIDR of `allowlist` (v4 or v6; no allowlist = allowed). */
 export function isIpAllowed(ip: string, allowlist: readonly string[] | undefined): boolean {
@@ -107,13 +121,19 @@ export function isIpAllowed(ip: string, allowlist: readonly string[] | undefined
   if (family === 0) return false;
   const list = new BlockList();
   for (const cidr of allowlist) {
-    const [net, bits] = cidr.split('/');
+    // Malformed entries are skipped, never widened: `10.0.0.0/` must not
+    // become /0, and `-0` must not reach BlockList (it aborts the process).
+    const parts = cidr.split('/');
+    if (parts.length > 2) continue;
+    const [net, bits] = parts;
     if (net === undefined) continue;
     const netFamily = isIP(net);
     if (netFamily === 0) continue;
     const type = netFamily === 4 ? 'ipv4' : 'ipv6';
-    const prefix = bits === undefined ? (netFamily === 4 ? 32 : 128) : Number(bits);
-    if (!Number.isInteger(prefix) || prefix < 0 || prefix > (netFamily === 4 ? 32 : 128)) continue;
+    const max = netFamily === 4 ? 32 : 128;
+    if (bits !== undefined && !PREFIX_RE.test(bits)) continue;
+    const prefix = bits === undefined ? max : Number(bits);
+    if (prefix > max) continue;
     list.addSubnet(net, prefix, type);
   }
   return list.check(ip, family === 4 ? 'ipv4' : 'ipv6');
@@ -168,8 +188,13 @@ export async function verifyRequest(input: VerifyRequestInput): Promise<VerifyRe
     };
   }
 
-  // 4. IP allowlist (after authentication so the audit log can attribute the attempt)
-  if (input.clientIp !== undefined && !isIpAllowed(input.clientIp, key.ipAllowlist)) {
+  // 4. IP allowlist (after authentication so the audit log can attribute the attempt).
+  //    A key with an allowlist and no known client IP fails closed.
+  const allowlist = key.ipAllowlist ?? [];
+  if (
+    allowlist.length > 0 &&
+    (input.clientIp === null || !isIpAllowed(input.clientIp, allowlist))
+  ) {
     return {
       ok: false,
       slug: 'ip_not_allowed',
@@ -178,7 +203,7 @@ export async function verifyRequest(input: VerifyRequestInput): Promise<VerifyRe
   }
 
   // 5. scope
-  if (input.requiredScope !== undefined && !scopeSatisfies(key.scopes, input.requiredScope)) {
+  if (input.requiredScope !== null && !scopeSatisfies(key.scopes, input.requiredScope)) {
     return {
       ok: false,
       slug: 'permission_denied',
@@ -187,5 +212,7 @@ export async function verifyRequest(input: VerifyRequestInput): Promise<VerifyRe
     };
   }
 
-  return { ok: true, key };
+  const { secret, ...verified } = key;
+  void secret; // dropped on purpose: the secret never leaves verification
+  return { ok: true, key: verified };
 }

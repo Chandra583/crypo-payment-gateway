@@ -4,6 +4,15 @@ Every change to `openapi.yaml` ships an entry here in the same PR; CI refuses a 
 
 ## Unreleased
 
+### 2026-10-14 — review corrections before first release (P1.T7 graph-03 review)
+
+Unreleased contract, so these correct the initial entry below rather than change a published surface.
+
+- `Idempotency-Replayed` is now declared on the 2xx responses of the three POSTs that honor `Idempotency-Key` but omitted it: `testWebhookEndpoint`, `simulatePayment`, `debugSignature` (RULES.md §5.3).
+- `409` (`idempotency_conflict` / `idempotency_in_flight`) is now declared on `testWebhookEndpoint` and `debugSignature`, which accept `Idempotency-Key`.
+- `400` (`validation`, e.g. a malformed `Idempotency-Key`) is now declared on `cancelPayment`, `deactivatePaymentLink`, `finalizeInvoice`, `sendInvoice`, `voidInvoice`, `rotateApiKey`, `rotateWebhookSecret`.
+- `Problem.current_status` is a string, not `PaymentStatus`: the shared `409` also serves invoices and payment links, whose statuses are not payment statuses.
+
 ### 2026-10-13 — initial contract (P1.T7.S1)
 
 `api_version: 2026-10-01` (the launch revision; unchanged).
