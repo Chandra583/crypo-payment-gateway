@@ -3,9 +3,17 @@
  * the identical catalog. Leaves the schema up for the other files.
  */
 import { describe, expect, it } from 'vitest';
-import { migrate } from '../runner.js';
+import { DISPOSABLE_DATABASE_MARKER, migrate } from '../runner.js';
 import { MIGRATION_FILES } from '../check/manifest.js';
-import { testDatabaseUrl, withClient, type Client } from './client.js';
+import { loadMigrationSources } from '../check/load.js';
+import { parseMigration } from '../check/rules.js';
+import {
+  errorMessage,
+  inRolledBackTxn,
+  testDatabaseUrl,
+  withClient,
+  type Client,
+} from './client.js';
 
 /** Everything the migrations own in `public`, rendered as text, extension members excluded. */
 const FINGERPRINT_SQL = `
@@ -48,9 +56,20 @@ const FINGERPRINT_SQL = `
   SELECT 'schema-acl ' || coalesce(nspacl::text, '') FROM pg_namespace WHERE nspname = 'public'
   ORDER BY 1`;
 
+/**
+ * The catalog as sorted text. Partition names and bounds carry the month the
+ * migration ran in; they are normalised so a run that straddles a UTC month
+ * boundary compares equal (the window itself is tested in schema.dbtest.ts).
+ */
 async function fingerprint(c: Client): Promise<string[]> {
   const result = await c.query<{ item: string }>(FINGERPRINT_SQL);
-  return result.rows.map((r) => r.item);
+  return result.rows
+    .map((r) =>
+      r.item
+        .replace(/_p[0-9]{6}/g, '_pYYYYMM')
+        .replace(/'[0-9]{4}-[0-9]{2}-01 00:00:00\+00'/g, "'MONTH'"),
+    )
+    .sort();
 }
 
 describe('migration lifecycle (graph 19 node 5)', () => {
@@ -98,6 +117,54 @@ describe('migration lifecycle (graph 19 node 5)', () => {
         allowDown: true,
       }),
     ).rejects.toThrow(/loopback/);
+  });
+
+  it('down is refused on a loopback database without the disposable marker (a tunnel looks local)', async () => {
+    const url = testDatabaseUrl();
+    // Two static statements (gate 3: no built SQL). The literal is the runner's marker.
+    expect(DISPOSABLE_DATABASE_MARKER).toBe('gateway-disposable');
+    const setMarker = (on: boolean) =>
+      withClient((c) =>
+        c.query(
+          on
+            ? `DO $$ BEGIN EXECUTE format('COMMENT ON DATABASE %I IS %L', current_database(), 'gateway-disposable'); END $$`
+            : `DO $$ BEGIN EXECUTE format('COMMENT ON DATABASE %I IS NULL', current_database()); END $$`,
+        ),
+      );
+    await setMarker(false);
+    try {
+      await expect(
+        migrate({
+          databaseUrl: url,
+          direction: 'down',
+          count: 1,
+          allowDown: true,
+          log: () => undefined,
+        }),
+      ).rejects.toThrow(/not marked disposable/);
+      const applied = await withClient((c) =>
+        c.query<{ n: string }>('SELECT count(*)::text AS n FROM pgmigrations'),
+      );
+      expect(applied.rows[0]?.n).toBe(String(MIGRATION_FILES.length));
+      // The guard is also in the SQL: run each Down section directly, as another
+      // client would (e.g. node-pg-migrate's own CLI). Each must refuse.
+      await withClient(async (c) => {
+        for (const source of loadMigrationSources()) {
+          const downSql = parseMigration(source).downSql ?? '';
+          await inRolledBackTxn(c, async () => {
+            expect(await errorMessage(c.query(downSql))).toMatch(
+              /refusing to revert: database \S+ is not marked disposable/,
+            );
+          });
+        }
+        const tables = await c.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM pg_tables WHERE schemaname = 'public' AND tablename = 'ledger_entries'`,
+        );
+        expect(tables.rows[0]?.n).toBe('1');
+      });
+    } finally {
+      await setMarker(true);
+    }
   });
 });
 

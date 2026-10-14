@@ -8,6 +8,11 @@ import { describe, expect, it } from 'vitest';
 import { checkMigrations, type RuleId } from './rules.js';
 import { loadMigrationSources } from './load.js';
 
+const PIN = 'ALTER FUNCTION assert_group_balanced() SET search_path = public, pg_temp;';
+const REVOKE = 'REVOKE UPDATE, DELETE, TRUNCATE ON ledger_entries FROM app_rw;   -- role-level';
+const GUARD =
+  "DO $guard$\nBEGIN\n  IF coalesce(shobj_description(\n       (SELECT oid FROM pg_database WHERE datname = current_database()), 'pg_database'), '')\n     <> 'gateway-disposable' THEN\n    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', current_database();\n  END IF;\nEND\n$guard$;\n";
+
 interface Mutation {
   readonly name: string;
   readonly file: string;
@@ -69,8 +74,8 @@ const M: readonly Mutation[] = [
   {
     name: 'a floating amount',
     file: '003_ledger.sql',
-    find: 'amount_base   NUMERIC(78,0) CHECK (amount_base > 0),',
-    replace: 'amount_base   DOUBLE PRECISION CHECK (amount_base > 0),',
+    find: "amount_base   NUMERIC(78,0) CHECK (amount_base > 0 AND amount_base <> 'NaN'),",
+    replace: "amount_base   DOUBLE PRECISION CHECK (amount_base > 0 AND amount_base <> 'NaN'),",
     rule: 'money-types',
   },
   {
@@ -258,6 +263,168 @@ const M: readonly Mutation[] = [
       'GRANT SELECT, INSERT ON tos_acceptances TO app_rw;\nCREATE TABLE chain_cursors (chain TEXT PRIMARY KEY REFERENCES chains(id) ON DELETE RESTRICT);',
     rule: 'registry',
   },
+  // --- The P1.T5 refuter's bypasses (R1–R17) and the review round's additions.
+  // Each passed the first version of these rules; all must be caught now.
+  {
+    name: 'R1: the GD-68 pin reset after it is set',
+    file: '003_ledger.sql',
+    find: PIN,
+    replace: `${PIN}\nALTER FUNCTION assert_group_balanced() RESET search_path;`,
+    rule: 'statement-shape',
+  },
+  {
+    name: 'R2: the GD-68 pin moved into the Down section (it never runs on apply)',
+    file: '003_ledger.sql',
+    find: `${PIN}\n\n-- Down Migration\n`,
+    replace: `\n-- Down Migration\n${PIN}\n`,
+    rule: 'functions',
+  },
+  {
+    name: 'R3: a second SET search_path after the pinned one (the last one wins)',
+    file: '001_catalog_identity.sql',
+    find: 'CREATE FUNCTION set_updated_at() RETURNS trigger\n  LANGUAGE plpgsql\n  SET search_path = public, pg_temp\n',
+    replace:
+      'CREATE FUNCTION set_updated_at() RETURNS trigger\n  LANGUAGE plpgsql\n  SET search_path = public, pg_temp\n  SET search_path = pg_temp, public\n',
+    rule: 'functions',
+  },
+  {
+    name: 'R4: a CASCADE FK spelled with a space before the column list',
+    file: '003_ledger.sql',
+    find: 'REFERENCES ledger_accounts(id) ON DELETE RESTRICT,',
+    replace: 'REFERENCES ledger_accounts (id) ON DELETE CASCADE,',
+    rule: 'on-delete',
+  },
+  {
+    name: 'R5: a CASCADE FK with no column list',
+    file: '003_ledger.sql',
+    find: 'REFERENCES ledger_accounts(id) ON DELETE RESTRICT,',
+    replace: 'REFERENCES ledger_accounts ON DELETE CASCADE,',
+    rule: 'on-delete',
+  },
+  {
+    name: 'R6: ON UPDATE CASCADE beside the RESTRICT',
+    file: '003_ledger.sql',
+    find: 'REFERENCES ledger_accounts(id) ON DELETE RESTRICT,',
+    replace: 'REFERENCES ledger_accounts(id) ON DELETE RESTRICT ON UPDATE CASCADE,',
+    rule: 'on-delete',
+  },
+  {
+    name: 'R7: a float amount through ALTER COLUMN … TYPE',
+    file: '003_ledger.sql',
+    find: 'CREATE INDEX ledger_entries_group_ix   ON ledger_entries (txn_group_id);',
+    replace:
+      'ALTER TABLE ledger_entries ALTER COLUMN amount_base TYPE DOUBLE PRECISION;\nCREATE INDEX ledger_entries_group_ix   ON ledger_entries (txn_group_id);',
+    rule: 'statement-shape',
+  },
+  {
+    name: 'R8: float columns spelled pg_catalog.float8 and REAL[]',
+    file: '003_ledger.sql',
+    find: '  description   TEXT,\n',
+    replace: '  description   TEXT,\n  fx_usd        pg_catalog.float8,\n  fx_hist       REAL[],\n',
+    rule: 'column-types',
+  },
+  {
+    name: 'R9: a lower-case grant of UPDATE, DELETE, TRUNCATE on the ledger',
+    file: '003_ledger.sql',
+    find: REVOKE,
+    replace: `${REVOKE}\nGRANT update, delete, truncate ON ledger_entries TO app_rw;`,
+    rule: 'statement-shape',
+  },
+  {
+    name: 'R10: a schema-qualified grant on the ledger',
+    file: '003_ledger.sql',
+    find: REVOKE,
+    replace: `${REVOKE}\nGRANT UPDATE, DELETE, TRUNCATE ON public.ledger_entries TO app_rw;`,
+    rule: 'statement-shape',
+  },
+  {
+    name: 'R11: a column-level UPDATE grant on the ledger amounts',
+    file: '003_ledger.sql',
+    find: REVOKE,
+    replace: `${REVOKE}\nGRANT UPDATE (amount_minor, amount_base) ON ledger_entries TO app_rw;`,
+    rule: 'statement-shape',
+  },
+  {
+    name: 'R12: a role grant (pg_write_all_data) to app_rw',
+    file: '004_events_outbox.sql',
+    find: 'GRANT SELECT, INSERT, UPDATE, DELETE ON idempotency_keys TO app_rw;\n',
+    replace:
+      'GRANT SELECT, INSERT, UPDATE, DELETE ON idempotency_keys TO app_rw;\nGRANT pg_write_all_data TO app_rw;\n',
+    rule: 'statement-shape',
+  },
+  {
+    name: 'R13: DISABLE TRIGGER on the ledger',
+    file: '003_ledger.sql',
+    find: PIN,
+    replace: `${PIN}\nALTER TABLE ledger_entries DISABLE TRIGGER ledger_entries_immutable;`,
+    rule: 'statement-shape',
+  },
+  {
+    name: 'R14: GRANT ALL ON ROUTINE ensure_monthly_partitions to app_rw',
+    file: '001_catalog_identity.sql',
+    find: 'REVOKE EXECUTE ON FUNCTION ensure_monthly_partitions(regclass, integer, timestamptz) FROM PUBLIC;',
+    replace:
+      'REVOKE EXECUTE ON FUNCTION ensure_monthly_partitions(regclass, integer, timestamptz) FROM PUBLIC;\nGRANT ALL ON ROUTINE ensure_monthly_partitions(regclass, integer, timestamptz) TO app_rw;',
+    rule: 'statement-shape',
+  },
+  {
+    name: 'R15: a DO $role$ block that grants, disables the ledger triggers and resets the pin',
+    file: '003_ledger.sql',
+    find: `${PIN}\n`,
+    replace: `${PIN}\nDO $role$\nBEGIN\n  GRANT UPDATE, DELETE, TRUNCATE ON ledger_entries TO app_rw;\n  ALTER TABLE ledger_entries DISABLE TRIGGER ledger_entries_immutable;\n  ALTER FUNCTION assert_group_balanced() RESET search_path;\nEND\n$role$;\n`,
+    rule: 'pinned',
+  },
+  {
+    name: 'R16: column grants on append-only and insert-only tables hidden in the role block',
+    file: '001_catalog_identity.sql',
+    find: "    RAISE EXCEPTION 'role app_rw exists with LOGIN, elevated attributes or role memberships; refusing to grant to it';\n  END IF;\n",
+    replace:
+      "    RAISE EXCEPTION 'role app_rw exists with LOGIN, elevated attributes or role memberships; refusing to grant to it';\n  END IF;\n  EXECUTE 'GRANT UPDATE (type) ON events TO app_rw';\n",
+    rule: 'pinned',
+  },
+  {
+    name: 'R17: raise_append_only neutered to return the row',
+    file: '001_catalog_identity.sql',
+    find: "  RAISE EXCEPTION 'append-only: % on %', TG_OP, TG_TABLE_NAME;\n",
+    replace: "  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;\n  RETURN NEW;\n",
+    rule: 'pinned',
+  },
+  {
+    name: 'the NaN guard on ledger amounts removed (the 04-lld CHECK lets NaN balance any group)',
+    file: '003_ledger.sql',
+    find: "CHECK (amount_base > 0 AND amount_base <> 'NaN'),",
+    replace: 'CHECK (amount_base > 0),',
+    rule: 'append-only',
+  },
+  {
+    name: 'a Down section without the disposable-database guard',
+    file: '002_money_in_core.sql',
+    find: GUARD,
+    replace: '',
+    rule: 'pinned',
+  },
+  {
+    name: 'a Down guard that no longer checks the marker',
+    file: '004_events_outbox.sql',
+    find: "     <> 'gateway-disposable' THEN",
+    replace: "     <> coalesce(NULL, '') THEN",
+    rule: 'pinned',
+  },
+  {
+    name: 'catalog rows made writable by app_rw (decimals live only in assets)',
+    file: '001_catalog_identity.sql',
+    find: 'GRANT SELECT ON chains, assets TO app_rw;',
+    replace: 'GRANT SELECT, INSERT, UPDATE ON chains, assets TO app_rw;',
+    rule: 'grants',
+  },
+  {
+    name: 'a DO block with an unknown tag',
+    file: '004_events_outbox.sql',
+    find: 'CREATE INDEX events_app_created_ix ON events (app_id, created_at DESC);',
+    replace:
+      'CREATE INDEX events_app_created_ix ON events (app_id, created_at DESC);\nDO $x$ BEGIN PERFORM 1; END $x$;',
+    rule: 'pinned',
+  },
 ];
 
 describe('every convention rule is proven to fire (RULES.md §8.11)', () => {
@@ -283,6 +450,9 @@ describe('every convention rule is proven to fire (RULES.md §8.11)', () => {
     const ids: RuleId[] = [
       'files',
       'sections',
+      'statement-shape',
+      'pinned',
+      'column-types',
       'registry',
       'id-check',
       'vocabulary',

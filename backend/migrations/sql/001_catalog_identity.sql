@@ -2,8 +2,9 @@
 --
 -- P1.T5 wave 1: application role, shared trigger functions, catalog and identity.
 -- DDL is transcribed from docs/design/04-lld-data-billing.md (D) §2.2, §2.4, §2.8,
--- §2.12. Every difference from D is listed in src/manifest.ts DEVIATIONS and is
--- asserted by src/design-fidelity.spec.ts; nothing else may differ.
+-- §2.12. Every statement is D's text except the differences listed in
+-- src/check/manifest.ts DEVIATIONS, asserted by src/check/design-fidelity.spec.ts.
+-- Design comments are abridged here; 04-lld stays the reference for them.
 -- Never edit an applied migration: add a new one (RULES.md §6.9).
 
 -- The single application role (operator decision 2026-10-14; finer roles = GD-67).
@@ -33,7 +34,9 @@ CREATE FUNCTION set_updated_at() RETURNS trigger
   SET search_path = public, pg_temp
 AS $fn$
 BEGIN
-  NEW.updated_at := now();
+  -- Statement time, not transaction start: chain_cursors.updated_at is the
+  -- watchers' heartbeat (05-lld §8.3) and a long scan transaction must not age it.
+  NEW.updated_at := clock_timestamp();
   RETURN NEW;
 END
 $fn$;
@@ -94,6 +97,13 @@ BEGIN
     ELSIF NOT EXISTS (SELECT 1 FROM pg_inherits WHERE inhrelid = part_oid AND inhparent = parent) THEN
       RAISE EXCEPTION 'ensure_monthly_partitions: %.% exists but is not a partition of %',
         parent_schema, part_name, parent;
+    ELSIF (SELECT pg_get_expr(c.relpartbound, c.oid) FROM pg_class c WHERE c.oid = part_oid)
+          IS DISTINCT FROM format('FOR VALUES FROM (%L) TO (%L)',
+            to_char(month_start, 'YYYY-MM-DD') || ' 00:00:00+00',
+            to_char((month_start + interval '1 month')::date, 'YYYY-MM-DD') || ' 00:00:00+00') THEN
+      -- Bounds render in UTC here (SET TimeZone above), as they were created.
+      RAISE EXCEPTION 'ensure_monthly_partitions: %.% does not cover exactly its month',
+        parent_schema, part_name;
     END IF;
   END LOOP;
   RETURN created;
@@ -179,6 +189,7 @@ CREATE TABLE sessions (                                    -- merchant/dashboard
   revoked_at    timestamptz
 );
 CREATE INDEX sessions_user_ix ON sessions (user_id) WHERE revoked_at IS NULL;   -- device list + "sign out everywhere"
+-- Staff console sessions are NOT here: separate staff_sessions table (§2.12, P-08). Never mirrored to Redis (§6).
 
 CREATE TABLE totp_credentials (
   user_id      TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,   -- one enrollment per user (ERD-1 ||--o|)
@@ -226,7 +237,7 @@ CREATE TABLE api_keys (
   id           TEXT PRIMARY KEY CHECK (id ~ '^key_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
   app_id       TEXT NOT NULL REFERENCES apps(id) ON DELETE RESTRICT,
   public_id    TEXT NOT NULL UNIQUE,                     -- 'pk_live_…' / 'pk_test_…' (charter §2.10)
-  secret_enc   BYTEA NOT NULL,                           -- CR-03: KMS envelope-encrypted HMAC secret (AES-256-GCM under a DEK, §7.2 pattern)
+  secret_enc   BYTEA NOT NULL,                           -- CR-03: KMS envelope-encrypted HMAC secret (AES-256-GCM under a DEK, §7.2 pattern) — verification needs the raw key, so hash-only storage is impossible (03-lld §1.5, 05-lld §2.2 design note)
   dek_id       TEXT NOT NULL,                            -- wrapping-key reference (§7.2); one-time display is policy — dashboard re-reveal is step-up-gated + audited
   enc_v        SMALLINT NOT NULL DEFAULT 1,              -- encryption scheme version (§7.2)
   scopes       TEXT[] NOT NULL DEFAULT '{}',             -- C's canonical set verbatim (03-lld §1.6, CR-10): read | write:payments | write:payouts | admin
@@ -242,13 +253,28 @@ CREATE TRIGGER merchants_set_updated_at BEFORE UPDATE ON merchants
 CREATE TRIGGER users_set_updated_at BEFORE UPDATE ON users
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- Grant classes (src/manifest.ts GRANT_CLASS): O = SELECT, INSERT, UPDATE;
--- D = O + DELETE; I = SELECT, INSERT. No table grants TRUNCATE to app_rw.
-GRANT SELECT, INSERT, UPDATE ON chains, assets, merchants, users, apps, api_keys TO app_rw;
+-- Grant classes (src/check/manifest.ts GRANT_CLASSES): R = SELECT; O = SELECT,
+-- INSERT, UPDATE; D = O + DELETE; I = SELECT, INSERT. No table grants TRUNCATE.
+-- The catalog is read-only to app_rw: assets.decimals is the only place decimals
+-- exist, so catalog rows change through reviewed migrations or the owner (P1.T8).
+GRANT SELECT ON chains, assets TO app_rw;
+GRANT SELECT, INSERT, UPDATE ON merchants, users, apps, api_keys TO app_rw;
 GRANT SELECT, INSERT, UPDATE, DELETE ON sessions, totp_credentials, recovery_codes TO app_rw;
 GRANT SELECT, INSERT ON tos_acceptances TO app_rw;
 
 -- Down Migration
+-- Whatever client runs this section, it refuses unless the database carries
+-- the owner-set disposable marker (src/runner.ts DISPOSABLE_DATABASE_MARKER):
+-- reverting is for local and CI databases only (04-lld §7.4).
+DO $guard$
+BEGIN
+  IF coalesce(shobj_description(
+       (SELECT oid FROM pg_database WHERE datname = current_database()), 'pg_database'), '')
+     <> 'gateway-disposable' THEN
+    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', current_database();
+  END IF;
+END
+$guard$;
 -- Local and CI only: the runner refuses a down run unless MIGRATIONS_ALLOW_DOWN=1
 -- and the database host is loopback (RULES.md §6.9 forward-only in shared envs).
 -- The app_rw role is cluster-wide and is never dropped here.

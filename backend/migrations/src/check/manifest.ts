@@ -84,7 +84,9 @@ export const MIGRATION_FILES = [
 export type MigrationFile = (typeof MIGRATION_FILES)[number];
 
 /**
- * app_rw privilege classes (operator decision 2026-10-14):
+ * app_rw privilege classes (operator decision 2026-10-14; R and the
+ * insert-only catalog of the ledger tightened by the P1.T5 review):
+ *   R  read-only:         SELECT (the catalog: decimals live only in assets)
  *   O  ordinary row:      SELECT, INSERT, UPDATE
  *   D  deletable row:     O + DELETE (sessions, 2FA material, idempotency rows)
  *   I  insert-only:       SELECT, INSERT (immutable records; no trigger)
@@ -92,6 +94,7 @@ export type MigrationFile = (typeof MIGRATION_FILES)[number];
  * No class grants TRUNCATE, REFERENCES or TRIGGER.
  */
 export const GRANT_CLASSES = {
+  R: ['SELECT'],
   O: ['SELECT', 'INSERT', 'UPDATE'],
   D: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
   I: ['SELECT', 'INSERT'],
@@ -115,8 +118,8 @@ export interface TableSpec {
 
 /** The 28 tables of migrations 001–004 (full FK closure; operator decision 2026-10-14). */
 export const MANIFEST_28: Readonly<Record<string, TableSpec>> = {
-  chains: { migration: '001_catalog_identity.sql', grant: 'O', key: 'natural' },
-  assets: { migration: '001_catalog_identity.sql', grant: 'O', key: 'asset' },
+  chains: { migration: '001_catalog_identity.sql', grant: 'R', key: 'natural' },
+  assets: { migration: '001_catalog_identity.sql', grant: 'R', key: 'asset' },
   merchants: { migration: '001_catalog_identity.sql', grant: 'O', key: 'prefix' },
   users: { migration: '001_catalog_identity.sql', grant: 'O', key: 'prefix' },
   sessions: { migration: '001_catalog_identity.sql', grant: 'D', key: 'prefix' },
@@ -141,7 +144,9 @@ export const MANIFEST_28: Readonly<Record<string, TableSpec>> = {
     partitionBy: 'observed_at',
   },
   chain_cursors: { migration: '002_money_in_core.sql', grant: 'O', key: 'natural' },
-  ledger_accounts: { migration: '003_ledger.sql', grant: 'O', key: 'prefix' },
+  // Insert-only: an account never changes once created, and re-pointing one that has
+  // postings (merchant_id, currency_mode, type) would move balances with no ledger row.
+  ledger_accounts: { migration: '003_ledger.sql', grant: 'I', key: 'prefix' },
   ledger_entries: { migration: '003_ledger.sql', grant: 'A', key: 'prefix' },
   events: { migration: '004_events_outbox.sql', grant: 'I', key: 'prefix' },
   webhook_endpoints: { migration: '004_events_outbox.sql', grant: 'O', key: 'prefix' },
@@ -181,6 +186,24 @@ export const FUNCTIONS = [
 export const PINNED_SEARCH_PATH = 'public, pg_temp';
 
 /**
+ * Statements whose whole text is pinned: the role block, the Down-section
+ * guard and every function body. A hidden GRANT, a DISABLE TRIGGER or a
+ * neutered `raise_append_only` changes the text, so `rules.ts` reports it
+ * (the P1.T5 refuter showed such edits otherwise pass every other check).
+ * Each value is the first 16 hex digits of the SHA-256 of the statement as
+ * `scan.ts` normalises it. Changing one is a reviewed schema change; the
+ * mismatch message prints the new value.
+ */
+export const PINNED_STATEMENTS: Readonly<Record<string, string>> = {
+  'DO $role$': '053485e6207b8d11',
+  'DO $guard$': '2520c2e43167f345',
+  set_updated_at: 'ce5665e3231b25f6',
+  raise_append_only: '994e36e27b3533b2',
+  ensure_monthly_partitions: '4995ba843594f6d8',
+  assert_group_balanced: '2c362941e7f81171',
+};
+
+/**
  * Every difference between this package's DDL and 04-lld's, by kind. The
  * design-fidelity spec applies exactly these and requires everything else to
  * match the design text. Each one is either something the design itself
@@ -202,6 +225,17 @@ export const DEVIATIONS = {
    * payments ↔ deposit_addresses reference each other, so the payments FK is
    * added after both exist (ALTER TABLE … ADD CONSTRAINT).
    */
+  /**
+   * `NUMERIC` accepts 'NaN', 'NaN' > 0 is true in Postgres and NaN <> NaN is
+   * false, so the design's `CHECK (amount_base > 0)` lets NaN legs through and
+   * the §3.4 balance check then passes any group (P1.T5 refuter). The guard
+   * keeps the design's own invariant; it adds no new rule.
+   */
+  nanGuard: {
+    table: 'ledger_entries',
+    design: 'amount_base NUMERIC(78,0) CHECK (amount_base > 0)',
+    ours: "amount_base NUMERIC(78,0) CHECK (amount_base > 0 AND amount_base <> 'NaN')",
+  },
   deferredForeignKeys: [
     {
       table: 'payments',

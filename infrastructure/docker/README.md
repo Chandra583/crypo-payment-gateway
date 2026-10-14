@@ -29,4 +29,4 @@ Connection strings (both bind to `127.0.0.1` only):
     pnpm --filter @gateway/migrations run migrate up
   ```
 
-  CI never uses this database: `infrastructure/ci/migrations/db-gate.sh` starts its own container from the same image digest.
+  To run down migrations or the DB suite against this local database, first mark it disposable (as the owner): `COMMENT ON DATABASE gateway IS 'gateway-disposable';`. Never set that comment on a shared database. CI never uses this database: `infrastructure/ci/migrations/db-gate.sh` starts its own container from the same image digest.

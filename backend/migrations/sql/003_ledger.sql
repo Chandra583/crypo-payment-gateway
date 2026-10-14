@@ -22,7 +22,7 @@ CREATE TABLE ledger_entries (
   direction     TEXT NOT NULL CHECK (direction IN ('debit','credit')),
   -- exactly one of the two amount forms, matching the account's currency_mode:
   amount_minor  BIGINT CHECK (amount_minor > 0),         -- fiat legs (USD minor units)
-  amount_base   NUMERIC(78,0) CHECK (amount_base > 0),   -- crypto legs (base units)
+  amount_base   NUMERIC(78,0) CHECK (amount_base > 0 AND amount_base <> 'NaN'),   -- crypto legs (base units); NaN sorts above 0 and NaN <> NaN is false, so it would pass > 0 and balance any group
   asset_id      TEXT REFERENCES assets(id) ON DELETE RESTRICT,  -- required with amount_base
   CONSTRAINT one_amount CHECK ((amount_minor IS NULL) <> (amount_base IS NULL)),
   CONSTRAINT crypto_needs_asset CHECK ((amount_base IS NULL) = (asset_id IS NULL)),
@@ -37,7 +37,9 @@ CREATE INDEX ledger_entries_account_ix ON ledger_entries (account_id, posted_at)
 CREATE UNIQUE INDEX ledger_entries_once_uq ON ledger_entries (event_type, source_id, account_id, direction)
   WHERE reversal_of IS NULL;                              -- idempotency: a business event posts to an account once
 
-GRANT SELECT, INSERT, UPDATE ON ledger_accounts TO app_rw;
+-- ledger_accounts is insert-only: re-pointing an account that has postings
+-- would move derived balances without writing a ledger row.
+GRANT SELECT, INSERT ON ledger_accounts TO app_rw;
 GRANT SELECT, INSERT ON ledger_entries TO app_rw;
 -- Append-only enforcement (D §2.7 verbatim, plus the TRUNCATE trigger):
 REVOKE UPDATE, DELETE, TRUNCATE ON ledger_entries FROM app_rw;   -- role-level
@@ -68,6 +70,18 @@ CREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries
 ALTER FUNCTION assert_group_balanced() SET search_path = public, pg_temp;
 
 -- Down Migration
+-- Whatever client runs this section, it refuses unless the database carries
+-- the owner-set disposable marker (src/runner.ts DISPOSABLE_DATABASE_MARKER):
+-- reverting is for local and CI databases only (04-lld §7.4).
+DO $guard$
+BEGIN
+  IF coalesce(shobj_description(
+       (SELECT oid FROM pg_database WHERE datname = current_database()), 'pg_database'), '')
+     <> 'gateway-disposable' THEN
+    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', current_database();
+  END IF;
+END
+$guard$;
 DROP TABLE ledger_entries;
 DROP FUNCTION assert_group_balanced();
 DROP TABLE ledger_accounts;

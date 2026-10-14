@@ -8,8 +8,8 @@
  * at the bottom prove the comparison is not vacuous (RULES.md §8.11).
  */
 import { describe, expect, it } from 'vitest';
-import { DEVIATIONS, MANIFEST_28, REGISTRY_53 } from './manifest.js';
-import { parseMigration, type MigrationSource } from './rules.js';
+import { DEVIATIONS, MANIFEST_28, PINNED_STATEMENTS, REGISTRY_53 } from './manifest.js';
+import { parseMigration, pinKey, pinOf, type MigrationSource } from './rules.js';
 import { loadMigrationSources, readRepoFile } from './load.js';
 import { parseCreateTable, splitStatements, type CreateTable } from './scan.js';
 
@@ -121,6 +121,11 @@ function fidelityProblems(sources: readonly MigrationSource[]): string[] {
       continue;
     }
     let items = mine.items.map((i) => canon(towardDesign(i)));
+    if (DEVIATIONS.nanGuard.table === name) {
+      items = items.map((i) =>
+        i === canon(DEVIATIONS.nanGuard.ours) ? canon(DEVIATIONS.nanGuard.design) : i,
+      );
+    }
     for (const d of DEVIATIONS.deferredForeignKeys) {
       if (d.table === name) items = items.map((i) => (i === canon(d.ours) ? canon(d.design) : i));
     }
@@ -136,6 +141,13 @@ function fidelityProblems(sources: readonly MigrationSource[]): string[] {
   for (const s of ours) {
     if (parseCreateTable(s) !== undefined) continue;
     const t = towardDesign(s);
+    // An addition whose body can hide DDL (the role block, a function) must also
+    // be the reviewed text: its pin in manifest.ts PINNED_STATEMENTS.
+    const key = pinKey(s);
+    if (key !== undefined && !designCanon.has(canon(t)) && PINNED_STATEMENTS[key] !== pinOf(s)) {
+      problems.push(`${key}: not the reviewed text (pin mismatch)`);
+      continue;
+    }
     if (!designCanon.has(canon(t)) && !ADDITIONS.some(([re]) => re.test(t)))
       problems.push(`unexplained: ${s}`);
   }
@@ -221,6 +233,18 @@ describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
       '004_events_outbox.sql',
       'CREATE INDEX idempotency_keys_purge_ix ON idempotency_keys (expires_at);',
       'CREATE INDEX idempotency_keys_purge_ix ON idempotency_keys (expires_at);\nCREATE INDEX events_type_ix ON events (type);',
+    ],
+    [
+      'an added function body changed (raise_append_only returns the row)',
+      '001_catalog_identity.sql',
+      "  RAISE EXCEPTION 'append-only: % on %', TG_OP, TG_TABLE_NAME;\n",
+      "  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;\n  RETURN NEW;\n",
+    ],
+    [
+      'the NaN guard dropped from the ledger',
+      '003_ledger.sql',
+      "CHECK (amount_base > 0 AND amount_base <> 'NaN'),",
+      'CHECK (amount_base > 0 AND amount_base >= 0),',
     ],
   ];
 

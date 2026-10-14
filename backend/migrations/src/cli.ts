@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 /**
- * `pnpm --filter @gateway/migrations run migrate -- <up [n] | down <n|all>>`
+ * `pnpm --filter @gateway/migrations run migrate up [n]` or `… run migrate down <n|all>`
+ * (no `--`: pnpm 11 passes it through to the script).
  *
  * Reads the connection URL from MIGRATIONS_DATABASE_URL and never prints it.
- * Down runs additionally need MIGRATIONS_ALLOW_DOWN=1 and a loopback host.
+ * Down runs additionally need MIGRATIONS_ALLOW_DOWN=1, a loopback host and a
+ * database marked disposable (runner.ts DISPOSABLE_DATABASE_MARKER).
  * Production migrations are a human-reviewed, human-run step (RULES.md §12.6).
  */
 import { migrate } from './runner.js';

@@ -2,7 +2,7 @@
 --
 -- P1.T5 wave 2: money-in core, treasury and the chain cursor (D §2.3, §2.9,
 -- §2.10, §2.11). payout_destinations ships here because every sweep FKs it
--- (D §0, moved 2026-10-05). Differences from D: src/manifest.ts DEVIATIONS.
+-- (D §0, moved 2026-10-05). Differences from D: src/check/manifest.ts DEVIATIONS.
 
 -- D §2.9 Money-in documents and destinations
 CREATE TABLE payment_links (                               -- object shape mirrors 03-lld §2.2 verbatim
@@ -59,7 +59,7 @@ CREATE TABLE payout_destinations (                         -- MVP + sweep-critic
   address       TEXT NOT NULL,
   label         TEXT,
   status        TEXT NOT NULL DEFAULT 'pending_activation' CHECK (status IN ('pending_activation','active','disabled')),
-  activation_delay_until timestamptz,                      -- the 24 h cooling-off window after step-up registration (CR-06; LLD-E §3.5); signer re-checks (LLD-B)
+  activation_delay_until timestamptz,                      -- the 24 h cooling-off window after step-up registration (CR-06; LLD-E §3.5) before sweeps/payouts may target it; signer re-checks (LLD-B). First-binding-before-first-live-payment exception is evaluated server-side + audited.
   verified_at   timestamptz,
   step_up_user_id TEXT REFERENCES users(id) ON DELETE RESTRICT,
   step_up_method TEXT,                                     -- 'totp' at MVP (passkeys phase-2)
@@ -278,6 +278,18 @@ GRANT SELECT, INSERT, UPDATE ON payment_links, invoices, payout_destinations, ga
   chain_cursors TO app_rw;
 
 -- Down Migration
+-- Whatever client runs this section, it refuses unless the database carries
+-- the owner-set disposable marker (src/runner.ts DISPOSABLE_DATABASE_MARKER):
+-- reverting is for local and CI databases only (04-lld §7.4).
+DO $guard$
+BEGIN
+  IF coalesce(shobj_description(
+       (SELECT oid FROM pg_database WHERE datname = current_database()), 'pg_database'), '')
+     <> 'gateway-disposable' THEN
+    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', current_database();
+  END IF;
+END
+$guard$;
 DROP TABLE chain_cursors;
 DROP TABLE chain_txs;
 DROP TABLE sweeps;

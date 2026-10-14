@@ -15,7 +15,7 @@
 #
 # Any failure fails the gate, a missing tool included. Never loosen a step to
 # get green (RULES.md §4.4, §8.1). The image below must equal the compose pin
-# (backend/migrations/src/drift.spec.ts enforces it).
+# (backend/migrations/src/check/drift.spec.ts enforces it).
 #
 # Usage: infrastructure/ci/migrations/db-gate.sh
 set -euo pipefail
@@ -65,13 +65,21 @@ done
   docker logs "$CONTAINER" >&2 || true
   fail 'postgres did not become ready in 60 s'
 }
+# The positive marker down runs and the DB suite require (runner.ts
+# DISPOSABLE_DATABASE_MARKER): loopback alone could be a tunnel to a shared
+# database. Set over the container's local socket, as the owner.
+docker exec "$CONTAINER" psql -U gateway -d gateway -v ON_ERROR_STOP=1 -qc \
+  "COMMENT ON DATABASE gateway IS 'gateway-disposable'" >/dev/null ||
+  fail 'could not mark the throwaway database disposable'
 PORT="$(docker port "$CONTAINER" 5432/tcp | sed -n 's/^127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' | head -n 1)"
 [ -n "$PORT" ] || fail 'could not read the mapped loopback port'
 export MIGRATIONS_DATABASE_URL="postgres://gateway:$PASSWORD@127.0.0.1:$PORT/gateway"
 export MIGRATIONS_TEST_DATABASE_URL="$MIGRATIONS_DATABASE_URL"
 
-pnpm --dir "$ROOT" exec turbo run build --filter=@gateway/migrations... >/dev/null ||
+pnpm --dir "$ROOT" exec turbo run build --filter=@gateway/migrations... >"$WORK/build.log" 2>&1 || {
+  cat "$WORK/build.log" >&2
   fail 'build failed'
+}
 migrate() { node "$PKG/dist/cli.js" "$@"; }
 
 expect_count() { # <label> <expected> <cli output>

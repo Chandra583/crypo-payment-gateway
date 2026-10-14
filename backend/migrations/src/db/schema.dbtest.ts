@@ -186,7 +186,7 @@ describe('foreign keys', () => {
     });
   });
 
-  it('payments ↔ deposit_addresses: the deferred FK holds in both directions', async () => {
+  it('payments ↔ deposit_addresses: the FK added after both tables exists holds in both directions', async () => {
     await rolledBack(async () => {
       const payment = await insertPayment(c, w);
       const address = await insertDepositAddress(c, w, payment);
@@ -261,14 +261,17 @@ describe('monthly partitions (RULES.md §6.8)', () => {
       [newId('chain_txs'), CHAIN, `0x${newUlid()}`, ASSET, observedAt],
     );
 
-  it('the window is the current UTC month plus three, for both partitioned tables, with no DEFAULT', async () => {
+  it('the window is four consecutive UTC months from the migration month, for both partitioned tables, with no DEFAULT', async () => {
     for (const parent of ['chain_txs', 'webhook_deliveries']) {
       const r = await c.query<{ name: string }>(
         `SELECT i.inhrelid::regclass::text AS name FROM pg_inherits i WHERE i.inhparent = $1::regclass ORDER BY 1`,
         [parent],
       );
+      // The migration ran this month, or last month if the suite straddles a
+      // UTC month boundary; the window starts at that month either way.
+      const start = r.rows[0]?.name === `${parent}_p${utcMonth(-1)}` ? -1 : 0;
       expect(r.rows.map((x) => x.name)).toEqual(
-        [0, 1, 2, 3].map((k) => `${parent}_p${utcMonth(k)}`),
+        [0, 1, 2, 3].map((k) => `${parent}_p${utcMonth(start + k)}`),
       );
     }
     const defaults = await c.query<{ n: string }>(
@@ -340,6 +343,18 @@ describe('monthly partitions (RULES.md §6.8)', () => {
           c.query(`SELECT ensure_monthly_partitions('chain_txs', 0, '2031-01-15T00:00:00Z')`),
         ),
       ).toMatch(/exists but is not a partition of chain_txs/);
+    });
+    await rolledBack(async () => {
+      // A partition named for February that covers January is not February's.
+      await c.query(
+        `CREATE TABLE chain_txs_p203102 PARTITION OF chain_txs
+           FOR VALUES FROM ('2031-01-01 00:00:00+00') TO ('2031-02-01 00:00:00+00')`,
+      );
+      expect(
+        await errorMessage(
+          c.query(`SELECT ensure_monthly_partitions('chain_txs', 0, '2031-02-15T00:00:00Z')`),
+        ),
+      ).toMatch(/does not cover exactly its month/);
     });
   });
 });

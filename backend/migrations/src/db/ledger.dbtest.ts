@@ -4,7 +4,7 @@
  * and the balance check cannot be fooled by a temp table (GD-68).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connect, errorMessage, sqlState, type Client } from './client.js';
+import { connect, errorMessage, inRolledBackTxn, sqlState, type Client } from './client.js';
 import {
   insertLeg,
   makeLedgerAccounts,
@@ -129,13 +129,13 @@ describe('post-once (04-lld §3.4 invariant 4)', () => {
     });
     // A retried job mints a fresh group id; the index still recognises the business event.
     const replay = newGroup();
-    await app.query('BEGIN');
-    expect(
-      await sqlState(
-        insertLeg(app, { ...legs[0], group: replay, eventType: 'r_test', sourceId: src }),
-      ),
-    ).toBe('23505');
-    await app.query('ROLLBACK');
+    await inRolledBackTxn(app, async () => {
+      expect(
+        await sqlState(
+          insertLeg(app, { ...legs[0], group: replay, eventType: 'r_test', sourceId: src }),
+        ),
+      ).toBe('23505');
+    });
     let inserted = 0;
     const outcome = await commitOutcome(app, async () => {
       for (const l of legs)
@@ -259,17 +259,17 @@ describe('leg shape CHECKs', () => {
     ['both amounts', { minor: '5', base: '5' }],
     ['zero', { minor: '0' }],
     ['negative', { minor: '-5' }],
+    // NaN sorts above every number, so `> 0` alone admits it and the §3.4 check
+    // then balances any group (P1.T5 refuter).
+    ['NaN', { base: 'NaN' }],
   ] as const)('rejects %s', async (_name, amounts) => {
-    await app.query('BEGIN');
-    try {
+    await inRolledBackTxn(app, async () => {
       expect(
         await sqlState(
           insertLeg(app, { group: newGroup(), account: acct.usdA, direction: 'debit', ...amounts }),
         ),
       ).toBe('23514');
-    } finally {
-      await app.query('ROLLBACK');
-    }
+    });
   });
 });
 
@@ -290,13 +290,13 @@ describe('append-only (04-lld §2.7, §3.4 invariant 2)', () => {
       `UPDATE ledger_entries SET description = 'x' WHERE id = $1`,
       'DELETE FROM ledger_entries WHERE id = $1',
     ]) {
-      await app.query('BEGIN');
-      expect(await sqlState(app.query(sql, [leg]))).toBe('42501');
-      await app.query('ROLLBACK');
+      await inRolledBackTxn(app, async () => {
+        expect(await sqlState(app.query(sql, [leg]))).toBe('42501');
+      });
     }
-    await app.query('BEGIN');
-    expect(await sqlState(app.query('TRUNCATE ledger_entries'))).toBe('42501');
-    await app.query('ROLLBACK');
+    await inRolledBackTxn(app, async () => {
+      expect(await sqlState(app.query('TRUNCATE ledger_entries'))).toBe('42501');
+    });
   });
 
   it('the owner is stopped by the triggers: UPDATE, DELETE and TRUNCATE all raise', async () => {
@@ -308,15 +308,15 @@ describe('append-only (04-lld §2.7, §3.4 invariant 2)', () => {
       ['DELETE FROM ledger_entries WHERE id = $1', 'append-only: DELETE on ledger_entries'],
     ];
     for (const [sql, message] of cases) {
-      await owner.query('BEGIN');
-      expect(await errorMessage(owner.query(sql, [leg]))).toBe(message);
-      await owner.query('ROLLBACK');
+      await inRolledBackTxn(owner, async () => {
+        expect(await errorMessage(owner.query(sql, [leg]))).toBe(message);
+      });
     }
-    await owner.query('BEGIN');
-    expect(await errorMessage(owner.query('TRUNCATE ledger_entries'))).toBe(
-      'append-only: TRUNCATE on ledger_entries',
-    );
-    await owner.query('ROLLBACK');
+    await inRolledBackTxn(owner, async () => {
+      expect(await errorMessage(owner.query('TRUNCATE ledger_entries'))).toBe(
+        'append-only: TRUNCATE on ledger_entries',
+      );
+    });
     expect(await legCount(newGroup())).toBe(0);
     const still = await owner.query<{ n: string }>(
       'SELECT count(*)::text AS n FROM ledger_entries WHERE id = $1',
@@ -352,19 +352,27 @@ describe('GD-68: the balance check reads public.ledger_entries, whatever the ses
 
   it('control: with the pin removed the same attack passes (the pin is load-bearing)', async () => {
     const lab = await connect();
-    try {
-      await lab.query('BEGIN');
-      await lab.query('ALTER FUNCTION assert_group_balanced() RESET search_path');
+    const attack = async (): Promise<void> => {
       await lab.query('SET LOCAL ROLE app_rw');
       await lab.query(shadow);
-      const g = newGroup();
       await lab.query(
         `INSERT INTO public.ledger_entries (id, txn_group_id, account_id, direction, amount_minor, event_type, source_type, source_id)
          VALUES ($1, $2, $3, 'debit', 999, 'shadow', 'test', $2)`,
-        [`led_${newGroup()}`, g, acct.usdA],
+        [`led_${newGroup()}`, newGroup(), acct.usdA],
       );
-      // Fire the deferred check now instead of at COMMIT: it reads the empty temp table and passes.
+      // Fire the deferred check now instead of at COMMIT.
       await lab.query('SET CONSTRAINTS ledger_balance_chk IMMEDIATE');
+    };
+    try {
+      await lab.query('BEGIN');
+      // Positive control for the mechanism: with the pin, SET CONSTRAINTS … IMMEDIATE
+      // does fire the check, and it reads the real table.
+      await lab.query('SAVEPOINT pinned');
+      expect(await errorMessage(attack())).toContain('unbalanced ledger group');
+      await lab.query('ROLLBACK TO SAVEPOINT pinned');
+      // Without the pin, the check reads the empty temp table and the attack passes.
+      await lab.query('ALTER FUNCTION assert_group_balanced() RESET search_path');
+      await attack();
       await lab.query('ROLLBACK');
     } finally {
       await lab.end();

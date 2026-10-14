@@ -38,6 +38,19 @@ export async function withClient<T>(fn: (client: Client) => Promise<T>): Promise
 }
 
 /**
+ * Runs `fn` inside a transaction on `client` that is always rolled back, so a
+ * failed assertion never leaves a shared connection inside an open transaction.
+ */
+export async function inRolledBackTxn(client: Client, fn: () => Promise<void>): Promise<void> {
+  await client.query('BEGIN');
+  try {
+    await fn();
+  } finally {
+    await client.query('ROLLBACK');
+  }
+}
+
+/**
  * Runs `fn` inside a transaction that is always rolled back, as app_rw
  * (`SET LOCAL ROLE`): privilege checks then use app_rw's grants alone.
  */

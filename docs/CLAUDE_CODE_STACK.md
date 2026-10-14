@@ -181,7 +181,7 @@ Product dependencies are governed by `docs/DEPENDENCY_POLICY.md` (§4.1), but th
 | 8 File writes | None on disk. In the database: the schema and the `pgmigrations` bookkeeping table | None |
 | 9 Record | This table, §4, `backend/migrations/README.md` | Same |
 
-Install surface: the lockfile gains 34 packages, all transitive dependencies of these two (glob, jiti and the yargs set for node-pg-migrate; `pg-*`, `postgres-*`, `pgpass`, `split2`, `xtend` for pg). None has an install, preinstall or postinstall script (two have `prepare`, which does not run on registry installs). `pnpm audit --audit-level high`: no known vulnerabilities (2026-10-14). The other lockfile changes re-key existing eslint/vite/vitest entries because `jiti` is now resolvable as their optional peer; no version changes.
+Install surface: the lockfile gains 34 packages: the three direct ones (node-pg-migrate, pg, `@types/pg`) and 31 transitive (glob, jiti and the yargs set for node-pg-migrate; `pg-*`, `postgres-*`, `pgpass`, `split2`, `xtend` for pg). None has an install, preinstall or postinstall script (two have `prepare`, which does not run on registry installs). `pnpm audit --audit-level high`: no known vulnerabilities (2026-10-14). The other lockfile changes re-key existing eslint/vite/vitest entries because `jiti` is now resolvable as their optional peer; no version changes.
 
 ### 4.1 P1.T1 toolchain decisions (the rows above that the design does NOT pin)
 

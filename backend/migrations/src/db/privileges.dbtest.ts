@@ -34,10 +34,52 @@ describe('app_rw privileges', () => {
   it.each(Object.entries(MANIFEST_28))('%s: exactly its grant class', async (table, spec) => {
     const granted: string[] = [];
     for (const privilege of PRIVILEGES) {
-      if (await has(`SELECT has_table_privilege('app_rw', $1, $2) AS ok`, [table, privilege]))
-        granted.push(privilege);
+      // has_any_column_privilege also sees a column-level grant, which
+      // has_table_privilege ignores (a column UPDATE on the ledger would pass it).
+      const columnLevel = ['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'].includes(privilege);
+      const held = columnLevel
+        ? await has(`SELECT has_any_column_privilege('app_rw', $1, $2) AS ok`, [table, privilege])
+        : await has(`SELECT has_table_privilege('app_rw', $1, $2) AS ok`, [table, privilege]);
+      if (held) granted.push(privilege);
     }
     expect(granted.sort()).toEqual([...GRANT_CLASSES[spec.grant]].sort());
+  });
+
+  it('no column-level ACL exists anywhere in the schema', async () => {
+    const r = await c.query<{ col: string }>(
+      `SELECT c.relname || '.' || a.attname AS col
+         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+        WHERE c.relnamespace = 'public'::regnamespace AND a.attacl IS NOT NULL`,
+    );
+    expect(r.rows).toEqual([]);
+  });
+
+  it('every trigger is enabled and every function pins search_path (GD-68)', async () => {
+    const triggers = await c.query<{ name: string; enabled: string }>(
+      `SELECT t.tgname AS name, t.tgenabled::text AS enabled
+         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal`,
+    );
+    // 8 set_updated_at + ledger_entries_immutable, _no_truncate and ledger_balance_chk.
+    expect(triggers.rows.length).toBe(11);
+    expect(triggers.rows.filter((t) => t.enabled !== 'O')).toEqual([]);
+    const functions = await c.query<{ name: string; config: string[] | null }>(
+      `SELECT p.proname AS name, p.proconfig AS config FROM pg_proc p
+        WHERE p.pronamespace = 'public'::regnamespace
+          AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+        ORDER BY 1`,
+    );
+    expect(functions.rows.map((f) => f.name)).toEqual([
+      'assert_group_balanced',
+      'ensure_monthly_partitions',
+      'raise_append_only',
+      'set_updated_at',
+    ]);
+    for (const f of functions.rows) {
+      expect(f.config?.filter((x) => x.startsWith('search_path='))).toEqual([
+        'search_path=public, pg_temp',
+      ]);
+    }
   });
 
   it('partitions carry no grants of their own (access goes through the parent)', async () => {
@@ -96,7 +138,10 @@ describe('app_rw privileges', () => {
     ).toBe(false);
   });
 
-  it('cannot switch off triggers, replication-role them away, or create objects', async () => {
+  it('cannot switch off triggers, replication-role them away, or create objects in the schema or database', async () => {
+    expect(
+      await has(`SELECT has_database_privilege('app_rw', current_database(), 'CREATE') AS ok`, []),
+    ).toBe(false);
     await asAppRwRolledBack(c, async () => {
       await c.query('SAVEPOINT s');
       expect(

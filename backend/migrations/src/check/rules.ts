@@ -3,7 +3,14 @@
  * (RULES.md §6.5–§6.9; 04-lld §2.1). `checkMigrations` returns every violation;
  * rules.spec.ts requires none on the real files and rules.mutations.spec.ts
  * proves each rule fires on a planted defect (RULES.md §8.11).
+ *
+ * Deny by default: every statement must match one of a closed set of fully
+ * anchored shapes (`statement-shape`), and the statements whose bodies can hide
+ * DDL (the role block, the Down guard, every function) are pinned by hash
+ * (`pinned`). The other rules then give a specific message for the common
+ * mistakes inside the allowed shapes.
  */
+import { createHash } from 'node:crypto';
 import { getActions } from 'node-pg-migrate/sqlMigration';
 import {
   CHAIN_FAMILY,
@@ -21,6 +28,7 @@ import {
   MIGRATION_FILES,
   NON_MONEY_AMOUNT_COLUMNS,
   PINNED_SEARCH_PATH,
+  PINNED_STATEMENTS,
   REGISTRY_53,
   SCALED_NUMERIC_COLUMNS,
 } from './manifest.js';
@@ -29,11 +37,14 @@ import { parseCreateTable, splitStatements, type CreateTable, type Statement } f
 export type RuleId =
   | 'files'
   | 'sections'
+  | 'statement-shape'
+  | 'pinned'
   | 'registry'
   | 'id-check'
   | 'vocabulary'
   | 'on-delete'
   | 'no-balance'
+  | 'column-types'
   | 'money-types'
   | 'time-types'
   | 'state-columns'
@@ -89,6 +100,18 @@ export function parseMigration(source: MigrationSource): ParsedMigration {
   return { file: source.file, upSql, downSql, up, down, tables };
 }
 
+/** The pin of a normalised statement: 16 hex digits of its SHA-256. */
+export function pinOf(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
+/** The PINNED_STATEMENTS key of a statement, or undefined if it is not pinned. */
+export function pinKey(text: string): string | undefined {
+  const tag = /^DO (\$[a-z_]*\$) /.exec(text);
+  if (tag !== null) return `DO ${tag[1] as string}`;
+  return /^CREATE (?:OR REPLACE )?FUNCTION ([a-z_]+)\(/.exec(text)?.[1];
+}
+
 const words = (list: string): string[] =>
   [...list.matchAll(/'([^']*)'/g)].map((m) => m[1] as string);
 
@@ -100,6 +123,44 @@ export function checkInList(rest: string, column: string): string[] | undefined 
 
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && new Set(a).size === a.length && a.every((x) => b.includes(x));
+
+const IDENT = '[a-z_][a-z0-9_]*';
+const PRIV = '(?:SELECT|INSERT|UPDATE|DELETE)';
+
+/**
+ * The closed set of statement shapes. Anything else — `ALTER TABLE … DISABLE
+ * TRIGGER`, `ALTER COLUMN … TYPE`, role or column grants, lower-case or
+ * schema-qualified spellings, `GRANT … ON ROUTINE` — is a violation.
+ */
+const UP_SHAPES: readonly RegExp[] = [
+  new RegExp(`^CREATE (?:UNIQUE )?INDEX ${IDENT} ON ${IDENT} \\([^()]*\\)(?: WHERE [^;]+)?$`),
+  new RegExp(`^COMMENT ON COLUMN ${IDENT}\\.${IDENT} IS '(?:[^']|'')*'$`),
+  new RegExp(
+    `^CREATE TRIGGER ${IDENT} (?:BEFORE|AFTER) (?:INSERT|UPDATE|UPDATE OR DELETE|TRUNCATE) ON ${IDENT} FOR EACH (?:ROW|STATEMENT) EXECUTE FUNCTION ${IDENT}\\(\\)$`,
+  ),
+  /^CREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION assert_group_balanced\(\)$/,
+  new RegExp(`^ALTER FUNCTION ${IDENT}\\(\\) SET search_path = public, pg_temp$`),
+  new RegExp(
+    `^ALTER TABLE ${IDENT} ADD CONSTRAINT ${IDENT} FOREIGN KEY \\(${IDENT}\\) REFERENCES ${IDENT}\\(${IDENT}\\) ON DELETE RESTRICT$`,
+  ),
+  new RegExp(`^GRANT ${PRIV}(?:, ${PRIV})* ON ${IDENT}(?:, ${IDENT})* TO app_rw$`),
+  /^GRANT USAGE ON SCHEMA public TO app_rw$/,
+  new RegExp(`^REVOKE UPDATE, DELETE, TRUNCATE ON ${IDENT} FROM app_rw$`),
+  /^REVOKE EXECUTE ON FUNCTION ensure_monthly_partitions\(regclass, integer, timestamptz\) FROM PUBLIC$/,
+  /^CREATE EXTENSION IF NOT EXISTS citext$/,
+  new RegExp(`^SELECT ensure_monthly_partitions\\('${IDENT}'\\)$`),
+];
+const DOWN_SHAPES: readonly RegExp[] = [
+  new RegExp(`^DROP TABLE ${IDENT}$`),
+  new RegExp(`^DROP FUNCTION ${IDENT}\\([a-z, ]*\\)$`),
+  /^DROP EXTENSION citext$/,
+  /^REVOKE USAGE ON SCHEMA public FROM app_rw$/,
+  new RegExp(`^ALTER TABLE ${IDENT} DROP CONSTRAINT ${IDENT}$`),
+];
+
+/** Column types the schema uses. A new type (a float alias, an array of one) is a reviewed change. */
+const COLUMN_TYPES =
+  /^(TEXT|TEXT\[\]|CITEXT|BIGINT|INTEGER|SMALLINT|BOOLEAN|NUMERIC\([0-9]+,[0-9]+\)|TIMESTAMPTZ|JSONB|BYTEA|CHAR\([0-9]+\)|INET|CIDR\[\])$/;
 
 export function checkMigrations(sources: readonly MigrationSource[]): Violation[] {
   const v: Violation[] = [];
@@ -202,6 +263,8 @@ function checkFile(p: ParsedMigration, add: Add): void {
   const downTexts = p.down.map((s) => s.text);
   const all = [...upTexts, ...downTexts];
 
+  checkShapes(p, add);
+
   for (const t of p.tables) {
     const spec = MANIFEST_28[t.name];
     const col = (name: string) => t.columns.find((c) => c.name === name);
@@ -255,13 +318,16 @@ function checkFile(p: ParsedMigration, add: Add): void {
 
     for (const c of t.columns) {
       const qualified = `${t.name}.${c.name}`;
+      // column-types ---------------------------------------------------------
+      if (!COLUMN_TYPES.test(c.type))
+        add('column-types', f, `${qualified}: type ${c.type} is not one the schema uses`);
       // no-balance -----------------------------------------------------------
       if (/(^|_)balances?($|_)/.test(c.name))
         add('no-balance', f, `${qualified}: no balance column, ever (RULES.md §2.8)`);
       // money-types ----------------------------------------------------------
       if (UNBOUNDED_NUMERIC.test(c.type))
         add('money-types', f, `${qualified}: ${c.type} has no fixed precision and scale`);
-      if (FLOATING.test(c.type.replace(/\(.*$/, '')))
+      if (FLOATING.test(c.type.replace(/\(.*$/, '').replace(/\[\]$/, '')))
         add('money-types', f, `${qualified}: floating or MONEY type ${c.type}`);
       const scaled = /^(NUMERIC|DECIMAL)\([0-9]+,([0-9]+)\)$/.exec(c.type);
       if (
@@ -350,14 +416,18 @@ function checkFile(p: ParsedMigration, add: Add): void {
         ),
       );
       if (!once) add('append-only', f, 'missing ledger_entries_once_uq (post-once idempotency)');
+      // NaN sorts above every number and NaN <> NaN is false: without this a
+      // NaN leg passes `> 0` and makes any group balance (P1.T5 refuter).
+      if (col('amount_base')?.rest !== "CHECK (amount_base > 0 AND amount_base <> 'NaN')") {
+        add('append-only', f, "ledger_entries.amount_base must CHECK (> 0 AND <> 'NaN')");
+      }
     }
   }
 
   for (const s of upTexts) {
-    const fk =
-      /^ALTER TABLE ([a-z_]+) ADD CONSTRAINT [a-z_]+ FOREIGN KEY \(([a-z_]+)\) (REFERENCES .*)$/.exec(
-        s,
-      );
+    const fk = new RegExp(
+      `^ALTER TABLE (${IDENT}) ADD CONSTRAINT ${IDENT} FOREIGN KEY \\((${IDENT})\\) (REFERENCES .*)$`,
+    ).exec(s);
     if (fk !== null)
       checkReferences(f, fk[1] as string, `${fk[2] as string} ${fk[3] as string}`, add);
   }
@@ -388,16 +458,82 @@ function checkFile(p: ParsedMigration, add: Add): void {
   checkDown(p, add);
 }
 
+/** Deny by default: every statement is one of the allowed shapes, and pinned ones match. */
+function checkShapes(p: ParsedMigration, add: Add): void {
+  const f = p.file;
+  for (const s of p.up.map((x) => x.text)) {
+    const key = pinKey(s);
+    if (key !== undefined) {
+      checkPin(f, key, s, add);
+      if (key === 'DO $guard$')
+        add('statement-shape', f, 'the Down guard belongs in the Down section');
+      continue;
+    }
+    if (s.startsWith('CREATE TABLE ') && parseCreateTable(s) !== undefined) continue;
+    if (!UP_SHAPES.some((re) => re.test(s))) {
+      add(
+        'statement-shape',
+        f,
+        `up statement of a shape migrations do not use: ${s.slice(0, 100)}`,
+      );
+    }
+  }
+  p.down.forEach((x, i) => {
+    const s = x.text;
+    const key = pinKey(s);
+    if (i === 0) {
+      if (key === 'DO $guard$') checkPin(f, key, s, add);
+      else add('pinned', f, 'the Down section must start with the disposable-database guard');
+      return;
+    }
+    if (!DOWN_SHAPES.some((re) => re.test(s))) {
+      add(
+        'statement-shape',
+        f,
+        `down statement of a shape migrations do not use: ${s.slice(0, 100)}`,
+      );
+    }
+  });
+}
+
+function checkPin(file: string, key: string, text: string, add: Add): void {
+  const want = PINNED_STATEMENTS[key];
+  const got = pinOf(text);
+  if (want === undefined) add('pinned', file, `${key} is not a pinned statement`);
+  else if (want !== got)
+    add('pinned', file, `${key} differs from its reviewed text (pin ${want}, now ${got})`);
+}
+
+const CANONICAL_FK = new RegExp(
+  `^REFERENCES (${IDENT})\\((${IDENT})\\)(?: ON DELETE (RESTRICT|CASCADE|SET NULL|SET DEFAULT|NO ACTION))?(?=,|$| [A-Z(-])`,
+);
+
 function checkReferences(file: string, table: string, item: string, add: Add): void {
-  const column = /^([a-z_]+) /.exec(item)?.[1] ?? '?';
-  for (const m of item.matchAll(
-    /REFERENCES ([a-z_]+)\(([a-z_]+)\)( ON DELETE (RESTRICT|CASCADE|SET NULL|SET DEFAULT|NO ACTION))?/g,
-  )) {
-    const qualified = `${table}.${column}`;
+  const column = new RegExp(`^(${IDENT}) `).exec(item)?.[1] ?? '?';
+  const qualified = `${table}.${column}`;
+  if (/^(CONSTRAINT \S+ )?FOREIGN KEY\b/i.test(item)) {
+    add(
+      'on-delete',
+      file,
+      `${table}: write foreign keys inline on the column, not as a table constraint`,
+    );
+  }
+  if (/\bON UPDATE\b/i.test(item))
+    add('on-delete', file, `${qualified}: ON UPDATE actions are not used`);
+  for (const at of [...item.matchAll(/\bREFERENCES\b/gi)].map((m) => m.index)) {
+    const m = CANONICAL_FK.exec(item.slice(at));
+    if (m === null) {
+      add(
+        'on-delete',
+        file,
+        `${qualified}: write foreign keys as REFERENCES table(column) ON DELETE …`,
+      );
+      continue;
+    }
     const target = m[1] as string;
     if (MANIFEST_28[target] === undefined)
       add('on-delete', file, `${qualified} references ${target}, outside the manifest`);
-    const action = m[4];
+    const action = m[3];
     if (action === undefined)
       add('on-delete', file, `${qualified}: write ON DELETE explicitly (RESTRICT by default)`);
     else if (action === 'CASCADE') {
@@ -412,27 +548,19 @@ function checkGrants(p: ParsedMigration, add: Add): void {
   const f = p.file;
   const granted = new Map<string, Set<string>>();
   for (const s of [...p.up, ...p.down].map((x) => x.text)) {
-    if (/^ALTER DEFAULT PRIVILEGES\b|\bON ALL (TABLES|SEQUENCES|FUNCTIONS)\b/i.test(s)) {
+    if (/^ALTER DEFAULT PRIVILEGES\b|\bON ALL (TABLES|SEQUENCES|FUNCTIONS|ROUTINES)\b/i.test(s)) {
       add('grants', f, `bulk or default privileges are forbidden: ${s.slice(0, 80)}`);
     }
     if (/^GRANT\b/i.test(s) && !/ TO app_rw$/.test(s))
       add('grants', f, `grants go to app_rw only: ${s}`);
-    if (
-      /^GRANT [A-Z, ]*\bON (SCHEMA|FUNCTION|SEQUENCE|DATABASE)\b/i.test(s) &&
-      s !== 'GRANT USAGE ON SCHEMA public TO app_rw'
-    ) {
-      add('grants', f, `unexpected non-table grant: ${s}`);
-    }
   }
   for (const s of p.up.map((x) => x.text)) {
-    const g = /^GRANT ([A-Z, ]+) ON (?:TABLE )?([a-z_, ]+) TO app_rw$/.exec(s);
+    const g = new RegExp(
+      `^GRANT (${PRIV}(?:, ${PRIV})*) ON (${IDENT}(?:, ${IDENT})*) TO app_rw$`,
+    ).exec(s);
     if (g === null) continue;
-    const privileges = (g[1] as string).split(',').map((x) => x.trim());
-    for (const priv of privileges) {
-      if (!['SELECT', 'INSERT', 'UPDATE', 'DELETE'].includes(priv))
-        add('grants', f, `privilege ${priv} is never granted`);
-    }
-    for (const table of (g[2] as string).split(',').map((x) => x.trim())) {
+    const privileges = (g[1] as string).split(', ');
+    for (const table of (g[2] as string).split(', ')) {
       const set = granted.get(table) ?? new Set<string>();
       for (const priv of privileges) set.add(priv);
       granted.set(table, set);
@@ -452,35 +580,51 @@ function checkGrants(p: ParsedMigration, add: Add): void {
   }
 }
 
+/** The single `SET search_path = …` value of a function header, or undefined. */
+function headerSearchPaths(header: string): string[] {
+  return [
+    ...header.matchAll(/\bSET search_path\s*(?:=|TO)\s*(.*?)(?= SET | AS | LANGUAGE |$)/gi),
+  ].map((m) => (m[1] as string).trim());
+}
+
 function checkFunctions(p: ParsedMigration, add: Add): void {
   const f = p.file;
-  const texts = [...p.up, ...p.down].map((s) => s.text);
-  for (const s of texts) {
+  const upTexts = p.up.map((s) => s.text);
+  for (const s of [...upTexts, ...p.down.map((x) => x.text)]) {
     if (/\bSECURITY DEFINER\b/i.test(s)) add('functions', f, 'SECURITY DEFINER is forbidden');
-    const fn = /^CREATE (?:OR REPLACE )?FUNCTION ([a-z_]+)\(/i.exec(s);
-    if (fn !== null) {
-      const name = fn[1] as string;
-      if (!(FUNCTIONS as readonly string[]).includes(name))
-        add('functions', f, `unexpected function ${name}`);
-      const header = s.slice(0, s.search(/\$[A-Za-z_]*\$/));
-      const pinnedInline = header.includes(`SET search_path = ${PINNED_SEARCH_PATH}`);
-      const pinnedAfter = texts.some((t) =>
-        new RegExp(
-          `^ALTER FUNCTION ${name}\\([^)]*\\) SET search_path = ${PINNED_SEARCH_PATH}$`,
-        ).test(t),
-      );
-      if (!pinnedInline && !pinnedAfter)
-        add('functions', f, `${name}: search_path must be pinned to ${PINNED_SEARCH_PATH} (GD-68)`);
-    }
-    const trig = /EXECUTE FUNCTION ([a-z_]+)\(/.exec(s);
+    if (/^GRANT EXECUTE\b/i.test(s)) add('functions', f, 'EXECUTE is never granted');
+    const trig = new RegExp(`EXECUTE FUNCTION (${IDENT})\\(`).exec(s);
     if (trig !== null && !(FUNCTIONS as readonly string[]).includes(trig[1] as string)) {
       add('functions', f, `trigger calls unexpected function ${trig[1] as string}`);
     }
-    if (/^GRANT EXECUTE\b/i.test(s)) add('functions', f, 'EXECUTE is never granted');
   }
-  if (texts.some((s) => s.startsWith('CREATE FUNCTION ensure_monthly_partitions('))) {
+  for (const s of upTexts) {
+    const fn = /^CREATE (?:OR REPLACE )?FUNCTION ([^(]+)\(/i.exec(s);
+    if (fn === null) continue;
+    const name = (fn[1] as string).trim();
+    if (!(FUNCTIONS as readonly string[]).includes(name))
+      add('functions', f, `unexpected function ${name}`);
+    const header = s.slice(0, s.search(/\$[A-Za-z_]*\$/));
+    const inline = headerSearchPaths(header);
+    // Only Up statements count: a pin in the Down section never runs on apply.
+    const after = upTexts.filter((t) =>
+      new RegExp(
+        `^ALTER FUNCTION ${name}\\([^)]*\\) SET search_path = ${PINNED_SEARCH_PATH}$`,
+      ).test(t),
+    );
+    const pinned =
+      (inline.length === 1 && inline[0] === PINNED_SEARCH_PATH && after.length === 0) ||
+      (inline.length === 0 && after.length === 1);
+    if (!pinned)
+      add(
+        'functions',
+        f,
+        `${name}: search_path must be pinned exactly once to ${PINNED_SEARCH_PATH} (GD-68); found ${JSON.stringify(inline)} inline and ${after.length} ALTER`,
+      );
+  }
+  if (upTexts.some((s) => s.startsWith('CREATE FUNCTION ensure_monthly_partitions('))) {
     if (
-      !texts.includes(
+      !upTexts.includes(
         'REVOKE EXECUTE ON FUNCTION ensure_monthly_partitions(regclass, integer, timestamptz) FROM PUBLIC',
       )
     ) {
@@ -504,7 +648,7 @@ function checkDown(p: ParsedMigration, add: Add): void {
   }
   const created = p.tables.map((t) => t.name);
   const dropped = downTexts
-    .map((s) => /^DROP TABLE ([a-z_]+)$/.exec(s)?.[1])
+    .map((s) => new RegExp(`^DROP TABLE (${IDENT})$`).exec(s)?.[1])
     .filter((x): x is string => x !== undefined);
   const expected = [...created].reverse();
   if (dropped.join(',') !== expected.join(',')) {
@@ -515,7 +659,7 @@ function checkDown(p: ParsedMigration, add: Add): void {
     );
   }
   for (const s of p.up.map((x) => x.text)) {
-    const fn = /^CREATE (?:OR REPLACE )?FUNCTION ([a-z_]+)\(/.exec(s);
+    const fn = new RegExp(`^CREATE (?:OR REPLACE )?FUNCTION (${IDENT})\\(`).exec(s);
     if (fn !== null && !downTexts.some((d) => d.startsWith(`DROP FUNCTION ${fn[1] as string}(`))) {
       add('down-symmetry', f, `function ${fn[1] as string} is never dropped`);
     }

@@ -39,7 +39,9 @@ CREATE TABLE webhook_outbox (
   event_id      TEXT NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
   endpoint_id   TEXT NOT NULL REFERENCES webhook_endpoints(id) ON DELETE RESTRICT,
     -- CR-02: no per-pair webhook id column. The Webhook-Id header on every attempt, retry and
-    -- redelivery is the event's evt_ ULID (events.id), stable across retries, redeliveries AND endpoints.
+    -- redelivery is the event's evt_ ULID (events.id), stable across retries, redeliveries AND endpoints
+    -- (consumer dedupe key, charter §2.9; contract owner C, 03-lld §6.3/§6.6).
+    -- The pair identity is this row's out_ PK + the UNIQUE (event_id, endpoint_id) below.
   status        TEXT NOT NULL DEFAULT 'pending'
                 CHECK (status IN ('pending','delivering','delivered','dead')),
   attempt_count SMALLINT NOT NULL DEFAULT 0,
@@ -82,6 +84,8 @@ CREATE TABLE idempotency_keys (                            -- 03-lld §3 semanti
   PRIMARY KEY (api_key_id, method, path, idempotency_key)
 );
 CREATE INDEX idempotency_keys_purge_ix ON idempotency_keys (expires_at);
+-- Replay semantics (03-lld §3): completed + same fingerprint ⇒ stored response verbatim (+ Idempotency-Replayed: true);
+-- different fingerprint ⇒ 409 idempotency_conflict; in_flight ⇒ 409 idempotency_in_flight (90 s watchdog reap).
 
 CREATE TRIGGER webhook_endpoints_set_updated_at BEFORE UPDATE ON webhook_endpoints
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -91,6 +95,18 @@ GRANT SELECT, INSERT ON events, webhook_deliveries TO app_rw;
 GRANT SELECT, INSERT, UPDATE, DELETE ON idempotency_keys TO app_rw;
 
 -- Down Migration
+-- Whatever client runs this section, it refuses unless the database carries
+-- the owner-set disposable marker (src/runner.ts DISPOSABLE_DATABASE_MARKER):
+-- reverting is for local and CI databases only (04-lld §7.4).
+DO $guard$
+BEGIN
+  IF coalesce(shobj_description(
+       (SELECT oid FROM pg_database WHERE datname = current_database()), 'pg_database'), '')
+     <> 'gateway-disposable' THEN
+    RAISE EXCEPTION 'refusing to revert: database % is not marked disposable', current_database();
+  END IF;
+END
+$guard$;
 DROP TABLE idempotency_keys;
 DROP TABLE webhook_deliveries;
 DROP TABLE webhook_outbox;
