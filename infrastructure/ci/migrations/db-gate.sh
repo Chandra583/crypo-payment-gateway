@@ -8,13 +8,15 @@
 #   1. migrate up through the CLI (every file in backend/migrations/sql applies)
 #   2. migrate up again (nothing to apply: the ledger of applied files holds)
 #   3. migrate down all, then up (the Down sections are complete and in order)
-#   5. the ledger DB suite (packages/ledger, P1.T6.S2): every posting rule
-#      balanced (seeded property tests), replay no-op, unbalanced dies at
-#      COMMIT, derived balances against a model, as app_rw
 #   4. the DB suite (backend/migrations/src/**/*.dbtest.ts): catalog fingerprint
 #      across down/up, CHECKs, the app_rw privilege matrix, append-only ledger,
 #      balanced-group trigger incl. the temp-table shadow attack, partitions,
 #      outbox, idempotency storage
+#   5. the ledger DB suite (packages/ledger, P1.T6.S2), as app_rw: every rule's
+#      exact §3.3 legs (seeded property tests; LEDGER_PROPERTY_SEED replays a
+#      run), replay no-op, refusals leave nothing, unbalanced dies at COMMIT,
+#      R3 bound to the recorded sweep, forced-interleaving races, derived
+#      balances against a model
 #
 # Any failure fails the gate, a missing tool included. Never loosen a step to
 # get green (RULES.md §4.4, §8.1). The image below must equal the compose pin
@@ -114,6 +116,11 @@ echo '── migrations · 4/5 DB suite'
 pnpm --dir "$ROOT" --filter @gateway/migrations run test:db || fail 'DB suite failed'
 
 echo '── migrations · 5/5 ledger DB suite (posting rules R1–R9)'
-pnpm --dir "$ROOT" --filter @gateway/ledger run test:db || fail 'ledger DB suite failed'
+# The property seed is chosen here and logged, so any run (green or red) can be
+# replayed exactly with LEDGER_PROPERTY_SEED=<seed>.
+LEDGER_PROPERTY_SEED="${LEDGER_PROPERTY_SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')}"
+export LEDGER_PROPERTY_SEED
+echo "ledger property seed: $LEDGER_PROPERTY_SEED"
+pnpm --dir "$ROOT" --filter @gateway/ledger run test:db || fail "ledger DB suite failed (seed $LEDGER_PROPERTY_SEED)"
 
 echo 'migrations gate: PASS'

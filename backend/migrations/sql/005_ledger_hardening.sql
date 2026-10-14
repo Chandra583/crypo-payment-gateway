@@ -3,6 +3,12 @@
 -- P1.T6: ledger hardening ruled by the operator on 2026-10-14 (GD-75 iii, v).
 -- Expand-only: an index, a CHECK added NOT VALID then validated, and an
 -- insert trigger. No column changes, no data rewrites.
+--
+-- One transaction on purpose: wherever 005 first applies, ledger_entries is
+-- empty (nothing posts before P1.T6), so the index build and the VALIDATE
+-- take their locks on no rows. A later change to a populated money table
+-- splits NOT VALID and VALIDATE across two migrations and builds indexes
+-- CONCURRENTLY outside a transaction (RULES.md §6.9; 04-lld §7.4).
 
 -- GD-75 (iii): a leg can be reversed at most once. ledger_entries_once_uq
 -- deliberately excludes reversal rows, so without this a second R9 reversal

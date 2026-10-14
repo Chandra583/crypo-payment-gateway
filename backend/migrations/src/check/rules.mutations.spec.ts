@@ -19,6 +19,8 @@ interface Mutation {
   readonly find: string;
   readonly replace: string;
   readonly rule: RuleId;
+  /** When another check could fire the same rule id, the message proves which one did. */
+  readonly message?: string;
 }
 
 const M: readonly Mutation[] = [
@@ -546,6 +548,50 @@ const M: readonly Mutation[] = [
     replace: '  RETURN NULL;\nEND\n$fn$;',
     rule: 'pinned',
   },
+  {
+    name: '005: a second action smuggled into the NOT VALID CHECK statement',
+    file: '005_ledger_hardening.sql',
+    find: "  'adjustment','entry_reversed')) NOT VALID;",
+    replace:
+      "  'adjustment','entry_reversed')) NOT VALID, DISABLE TRIGGER ledger_balance_chk, ADD CONSTRAINT ledger_entries_x_check CHECK (true) NOT VALID;",
+    rule: 'statement-shape',
+    message: 'exactly one action',
+  },
+  {
+    name: '005: the down section drops an index migration 003 created',
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace: 'DROP INDEX ledger_entries_reversal_once_uq;\nDROP INDEX ledger_entries_once_uq;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: "005: the down section drops 003's append-only trigger",
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace:
+      'DROP INDEX ledger_entries_reversal_once_uq;\nDROP TRIGGER ledger_entries_immutable ON ledger_entries;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: "005: the down section drops 003's primary key",
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace:
+      'DROP INDEX ledger_entries_reversal_once_uq;\nALTER TABLE ledger_entries DROP CONSTRAINT ledger_entries_pkey;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: '005: the down section drops a trigger on a table 005 may not alter',
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace:
+      'DROP INDEX ledger_entries_reversal_once_uq;\nDROP TRIGGER payments_set_updated_at ON payments;\n',
+    rule: 'statement-shape',
+    message: 'acts on payments',
+  },
 ];
 
 describe('every convention rule is proven to fire (RULES.md §8.11)', () => {
@@ -565,6 +611,13 @@ describe('every convention rule is proven to fire (RULES.md §8.11)', () => {
     );
     const fired = checkMigrations(mutated);
     expect(fired.map((x) => x.rule)).toContain(m.rule);
+    if (m.message !== undefined) {
+      const { message } = m;
+      expect(
+        fired.filter((x) => x.rule === m.rule).map((x) => x.message),
+        `a ${m.rule} violation mentioning "${message}"`,
+      ).toEqual(expect.arrayContaining([expect.stringContaining(message)]));
+    }
   });
 
   it('covers every rule id at least once', () => {

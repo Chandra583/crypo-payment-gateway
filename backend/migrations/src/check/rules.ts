@@ -37,7 +37,13 @@ import {
   REGISTRY_53,
   SCALED_NUMERIC_COLUMNS,
 } from './manifest.js';
-import { parseCreateTable, splitStatements, type CreateTable, type Statement } from './scan.js';
+import {
+  parseCreateTable,
+  splitStatements,
+  splitTopLevel,
+  type CreateTable,
+  type Statement,
+} from './scan.js';
 
 export type RuleId =
   | 'files'
@@ -535,7 +541,7 @@ function targetsOf(s: string): string[] {
   if (/^(GRANT USAGE ON SCHEMA|REVOKE EXECUTE ON FUNCTION|REVOKE USAGE ON SCHEMA)\b/.test(s))
     return [];
   const one = new RegExp(
-    `^(?:CREATE (?:UNIQUE )?INDEX ${IDENT} ON|COMMENT ON COLUMN|CREATE (?:CONSTRAINT )?TRIGGER ${IDENT} [A-Z ]+? ON|REVOKE [A-Z, ]+ ON|ALTER TABLE) (${IDENT})\\b`,
+    `^(?:CREATE (?:UNIQUE )?INDEX ${IDENT} ON|COMMENT ON COLUMN|CREATE (?:CONSTRAINT )?TRIGGER ${IDENT} [A-Z ]+? ON|DROP TRIGGER ${IDENT} ON|REVOKE [A-Z, ]+ ON|ALTER TABLE) (${IDENT})\\b`,
   ).exec(s);
   return one === null ? [] : [one[1] as string];
 }
@@ -559,6 +565,18 @@ function checkShapes(p: ParsedMigration, add: Add): void {
         f,
         `non-ASCII or a control character outside a literal: ${s.slice(0, 100)}`,
       );
+    // One action per ALTER TABLE: a comma-joined action list could carry a
+    // DISABLE TRIGGER or a DROP inside a shape that matches its first action.
+    if (s.startsWith('ALTER TABLE ')) {
+      let actions: number;
+      try {
+        actions = splitTopLevel(code).length;
+      } catch {
+        actions = -1; // unbalanced parentheses or quotes: never one clean action
+      }
+      if (actions !== 1)
+        add('statement-shape', f, `ALTER TABLE carries exactly one action: ${s.slice(0, 100)}`);
+    }
     for (const target of targetsOf(s)) {
       if (!own.has(target))
         add(
@@ -781,6 +799,33 @@ function checkDown(p: ParsedMigration, add: Add): void {
     if (fn !== null && !downTexts.some((d) => d.startsWith(`DROP FUNCTION ${fn[1] as string}(`))) {
       add('down-symmetry', f, `function ${fn[1] as string} is never dropped`);
     }
+  }
+  // A Down drop by name undoes something this file's Up created, never an
+  // object of an earlier migration (it would outlive its own migration's Down).
+  const upTexts = p.up.map((x) => x.text);
+  for (const s of downTexts) {
+    const dIdx = new RegExp(`^DROP INDEX (${IDENT})$`).exec(s);
+    const dTrg = new RegExp(`^DROP TRIGGER (${IDENT}) ON (${IDENT})$`).exec(s);
+    const dCon = new RegExp(`^ALTER TABLE (${IDENT}) DROP CONSTRAINT (${IDENT})$`).exec(s);
+    const made =
+      dIdx !== null
+        ? upTexts.some((u) =>
+            new RegExp(`^CREATE (?:UNIQUE )?INDEX ${dIdx[1] as string} ON `).test(u),
+          )
+        : dTrg !== null
+          ? upTexts.some((u) =>
+              new RegExp(
+                `^CREATE (?:CONSTRAINT )?TRIGGER ${dTrg[1] as string} [A-Z ]+? ON ${dTrg[2] as string} `,
+              ).test(u),
+            )
+          : dCon !== null
+            ? upTexts.some((u) =>
+                u.startsWith(
+                  `ALTER TABLE ${dCon[1] as string} ADD CONSTRAINT ${dCon[2] as string} `,
+                ),
+              )
+            : true;
+    if (!made) add('down-symmetry', f, `the down section drops what its up never created: ${s}`);
   }
   // Objects added to a table an earlier migration created are not removed by
   // DROP TABLE, so each must be undone by name.
