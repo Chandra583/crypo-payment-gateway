@@ -76,8 +76,9 @@ const ADDITIONS: readonly (readonly [RegExp, string])[] = [
     "GD-81: the target of chain_policy's asset-on-chain foreign key",
   ],
   [
-    /^COMMENT ON COLUMN chain_policy\.dust_floor_base_units IS '/,
-    'GD-81: what a chain-wide dust floor means',
+    // Pinned whole: the column comment is where the ruling is recorded.
+    /^COMMENT ON COLUMN chain_policy\.dust_floor_base_units IS 'Base units of the row''s asset; on a chain-wide row \(asset_id NULL\), of the chain''s native coin, and it applies to that coin only\. An asset row overrides the chain-wide row, the native coin''s own row included\. A token without its own row is unconfigured: readers refuse it, never fall back \(operator ruling 2026-10-15, GD-81\)\.'$/,
+    'GD-81: what a chain-wide dust floor means, and that an asset row overrides it',
   ],
 ];
 
@@ -161,10 +162,11 @@ function fidelityProblems(sources: readonly MigrationSource[]): string[] {
       if (d.table === name) items = items.map((i) => (i === canon(d.ours) ? canon(d.design) : i));
     }
     for (const g of DEVIATIONS.columnGuards) {
-      if (g.table === name)
-        items = items.map((i) =>
-          i === canon(towardDesign(g.ours)) ? canon(towardDesign(g.design)) : i,
-        );
+      if (g.table !== name) continue;
+      // Mandatory: a guard dropped whole would otherwise fall back to the design text.
+      const guarded = canon(towardDesign(g.ours));
+      if (!items.includes(guarded)) problems.push(`${name}: the guard is missing: ${g.ours}`);
+      items = items.map((i) => (i === guarded ? canon(towardDesign(g.design)) : i));
     }
     for (const a of DEVIATIONS.addedItems) {
       if (a.table === name) {
@@ -319,6 +321,18 @@ describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
       '006_chain_policy.sql',
       "ON chain_policy (chain_id, COALESCE(asset_id, '*'));",
       'ON chain_policy (chain_id, asset_id);',
+    ],
+    [
+      'a whole chain_policy guard dropped',
+      '006_chain_policy.sql',
+      'BIGINT CHECK (min_sweep_usd_minor >= 0),',
+      'BIGINT,',
+    ],
+    [
+      'the dust-floor ruling edited out of the column comment',
+      '006_chain_policy.sql',
+      'it applies to that coin only.',
+      'it applies to every asset.',
     ],
     [
       'the NaN guard dropped from the ledger',

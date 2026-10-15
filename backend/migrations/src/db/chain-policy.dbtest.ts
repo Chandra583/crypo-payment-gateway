@@ -166,6 +166,8 @@ describe('chain_policy (04-lld §2.11, P-07; GD-81)', () => {
          FROM pg_attribute a
         WHERE a.attrelid = 'chain_policy'::regclass AND a.attname = 'dust_floor_base_units'`,
     );
-    expect(r.rows[0]?.d).toMatch(/native coin.*applies to that coin only.*GD-81/s);
+    expect(r.rows[0]?.d).toMatch(
+      /native coin.*applies to that coin only.*asset row overrides.*GD-81/s,
+    );
   });
 });

@@ -419,7 +419,7 @@ function checkFile(p: ParsedMigration, add: Add): void {
       if (c.name.endsWith('_minor') && c.type !== 'BIGINT')
         add('money-types', f, `${qualified}: *_minor must be BIGINT`);
       const isAmount =
-        /(^|_)amount($|_)|_(base|native)$/.test(c.name) && !c.name.endsWith('_minor');
+        /(^|_)amount($|_)|_(base|native|base_units)$/.test(c.name) && !c.name.endsWith('_minor');
       if (
         isAmount &&
         !(NON_MONEY_AMOUNT_COLUMNS as readonly string[]).includes(qualified) &&

@@ -29,7 +29,7 @@ CREATE TABLE chain_policy (
 );
 CREATE UNIQUE INDEX chain_policy_scope_uq ON chain_policy (chain_id, COALESCE(asset_id, '*'));
 COMMENT ON COLUMN chain_policy.dust_floor_base_units IS
-  'Base units of the row''s asset; on a chain-wide row (asset_id NULL), of the chain''s native coin, and it applies to that coin only. A token without its own row is unconfigured: readers refuse it, never fall back (operator ruling 2026-10-15, GD-81).';
+  'Base units of the row''s asset; on a chain-wide row (asset_id NULL), of the chain''s native coin, and it applies to that coin only. An asset row overrides the chain-wide row, the native coin''s own row included. A token without its own row is unconfigured: readers refuse it, never fall back (operator ruling 2026-10-15, GD-81).';
 
 CREATE TRIGGER chain_policy_set_updated_at BEFORE UPDATE ON chain_policy
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();

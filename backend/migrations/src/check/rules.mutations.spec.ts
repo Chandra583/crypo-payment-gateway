@@ -615,6 +615,13 @@ const M: readonly Mutation[] = [
     message: 'is not listed',
   },
   {
+    name: '006: the dust floor narrowed to BIGINT',
+    file: '006_chain_policy.sql',
+    find: 'dust_floor_base_units NUMERIC(78,0) NOT NULL',
+    replace: 'dust_floor_base_units BIGINT NOT NULL',
+    rule: 'money-types',
+  },
+  {
     name: '006: the down section forgets the assets index',
     file: '006_chain_policy.sql',
     find: 'DROP INDEX assets_id_chain_uq;\n',
