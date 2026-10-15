@@ -185,6 +185,24 @@ P1.T6 (2026-10-14) adds `pg` and `@types/pg` 8.23.1 as **devDependencies of `pac
 
 Install surface: the lockfile gains 34 packages: the three direct ones (node-pg-migrate, pg, `@types/pg`) and 31 transitive (glob, jiti and the yargs set for node-pg-migrate; `pg-*`, `postgres-*`, `pgpass`, `split2`, `xtend` for pg). None has an install, preinstall or postinstall script (two have `prepare`, which does not run on registry installs). `pnpm audit --audit-level high`: no known vulnerabilities (2026-10-14). The other lockfile changes re-key existing eslint/vite/vitest entries because `jiti` is now resolvable as their optional peer; no version changes.
 
+### 4.5 OpenAPI toolchain — A.0-2 record (P1.T7, prepared 2026-10-15)
+
+These tools gate the public contract (DESIGN II.6.3), so the gate is recorded as for gate 6 and the migration tools. Points 1, 2 and 9 are agent-run. **Points 3–8 are human-paired (01-stack open item 3): the evidence below is prepared for the operator's sign-off (`docs/A02_SIGNOFF.md`), not a closed gate.**
+
+| Point | Spectral 6.17.0 (`stoplight/spectral` image) | oasdiff v1.33.0 (`tufin/oasdiff` image) | openapi-typescript 7.13.0 (devDependency) | ajv 8.20.0 + ajv-formats 3.0.1 (devDependencies) |
+|---|---|---|---|---|
+| 1 Source | Apache-2.0, Stoplight; image pinned by tag + digest in `infrastructure/ci/api-contract/gate.sh` | Apache-2.0, Tufin; image pinned by tag + digest in `gate.sh` | MIT, `openapi-ts/openapi-typescript`; 7.13.0 published 2026-02-11 with npm provenance attestations | MIT, `ajv-validator`; ajv 8.20.0 published 2026-04-24, ajv-formats 3.0.1 2024-03-30 |
+| 2 Reputation | The de-facto OpenAPI linter; run as an image because the npm CLI pulls install-time telemetry (`@scarf/scarf`) and a `braces` high advisory gate 2 rejects (P1.T7 decision) | Widely used OpenAPI diff / breaking-change detector | The standard OpenAPI → TypeScript generator | The standard JSON Schema validator |
+| 3 Permissions | Runs as the invoking user; no token, no secret | Same | Runs inside `pnpm`, no token | Test-time only, no token |
+| 4 Network | **None**: `--network none` since 2026-10-15 (lints a local file with a local ruleset; verified offline) | **None**: `--network none` since 2026-10-15 (compares two local files; verified offline: no change passes, a removed path fails) | None at generate time (reads the local spec); no install script | None; no install script |
+| 5 Filesystem | A **read-only** mount of `packages/api-contract` | A **read-only** mount of a temp dir holding the two specs and `oasdiff-severity.txt` | Reads `openapi.yaml`, writes `src/generated/schema.ts` (drift-checked) | Reads the spec and golden pairs in tests |
+| 6 Shell | Image entrypoint only | Image entrypoint only | None (`scripts/generate.mjs` calls its API) | None |
+| 7 Sensitive data | None: the spec is public-by-design contract text | None | None | None |
+| 8 File writes | None (read-only mount) | None (read-only mount) | `src/generated/schema.ts` only | None |
+| 9 Record | This table, §4, `infrastructure/ci/api-contract/README.md` | Same | Same | Same |
+
+Install surface: openapi-typescript, ajv and ajv-formats have no install, preinstall, postinstall or prepare scripts (npm metadata, 2026-10-15); `pnpm audit --audit-level high` clean. Postman (03-lld) is not adopted yet.
+
 ### 4.1 P1.T1 toolchain decisions (the rows above that the design does NOT pin)
 
 Recorded here because CLAUDE.md's never-do list and RULES.md §10.6 require a registry row with the decision for any tool adopted in this repo. These are **devDependencies inside the pinned stack**, not Claude plugins/skills/MCPs, so the A.0-2 9-point gate (which governs agent tooling) does not apply; `docs/DEPENDENCY_POLICY.md` §1/§2/§6 does, and each is registry-published by its canonical maintainer, lockfile-pinned, and covered by the blocking audit gate.
