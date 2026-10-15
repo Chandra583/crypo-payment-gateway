@@ -1,0 +1,18 @@
+{
+  "name": "createPayment — NEGATIVE: unknown field, float amount and an unknown slug must be rejected (blocking proof)",
+  "operationId": "createPayment",
+  "request": {
+    "expect_invalid": true,
+    "body": { "amount": 100.5, "currency": "usd", "colour": "blue" }
+  },
+  "response": {
+    "status": 400,
+    "expect_invalid": true,
+    "body": {
+      "type": "https://docs.gateway.example/errors/teapot",
+      "title": "I'm a teapot",
+      "status": 418,
+      "request_id": "not-a-ulid"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "createPayment — 409 idempotency_conflict, the 03-lld §4.3 problem example verbatim",
+  "operationId": "createPayment",
+  "request": {
+    "body": { "amount": 10000, "currency": "USD" }
+  },
+  "response": {
+    "status": 409,
+    "body": {
+      "type": "https://docs.gateway.example/errors/idempotency_conflict",
+      "title": "Idempotency key reused with a different body",
+      "status": 409,
+      "detail": "Idempotency-Key '9f1c6e2a-…' was used in the last 24h with a different request fingerprint.",
+      "instance": "/v1/payments",
+      "request_id": "01M3VCS7E0W5PSVP2443J04CPN"
+    }
+  }
+}

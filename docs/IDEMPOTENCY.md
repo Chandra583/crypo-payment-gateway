@@ -42,6 +42,6 @@ Never retry financial operations blindly: `sw_*_broadcast` re-polls `getTxStatus
 
 ## Repo-operational notes
 
-- `packages/auth` implements the idempotency store per DESIGN II.2.4 (P1.T7.S1); the replay test (same key/fingerprint ⇒ stored response + header; different fingerprint ⇒ 409) is the DoD 5 API half and a Phase-1 acceptance criterion.
+- **P1.T7.S1 (2026-10-13):** `packages/auth/src/idempotency.ts` holds the `IdempotencyStore` contract and the in-memory reference implementation of DESIGN II.2.4 rules 1–4; `idempotency.spec.ts` is the DoD 5 API-half test (same key + same fingerprint ⇒ stored response verbatim for `Idempotency-Replayed: true`; different fingerprint ⇒ `conflict`; in flight ⇒ `in_flight` + `Retry-After: 2`; 429/5xx never stored; 24 h window; 90 s watchdog). The Postgres store over `idempotency_keys` (P1.T5) implements the same interface and must pass the same spec.
 - Dedupe keys and job-id schemes are frozen vocabulary — transcribe from II.1.2/II.4.7, never invent variants.
 - Open item: in-flight watchdog value (⚠, DESIGN IV.2 API group). Live register: `docs/DECISION_LOG.md`.

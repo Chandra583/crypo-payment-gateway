@@ -1,0 +1,40 @@
+{
+  "name": "createPayment — no asset/chain: 201 created with null quote and address",
+  "operationId": "createPayment",
+  "request": {
+    "body": { "amount": 25000, "currency": "USD", "expires_in": 7200 }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "id": "pay_01M3VB69HRPTX6BDD238TPYWX6",
+      "object": "payment",
+      "livemode": false,
+      "app_id": "app_01M2YXHNZ0KKC67MXE869KR2WK",
+      "status": "created",
+      "status_code": 0,
+      "status_label": "Created",
+      "amount": 25000,
+      "currency": "USD",
+      "asset": null,
+      "chain": null,
+      "quote": null,
+      "deposit_address": null,
+      "address_id": null,
+      "amount_paid": "0",
+      "amount_paid_display": "0",
+      "confirmations": { "count": 0, "required": 1 },
+      "txs": [],
+      "underpayment": null,
+      "overpayment": null,
+      "description": null,
+      "metadata": null,
+      "checkout_url": "https://pay.gateway.example/p/pay_01M3VB69HRPTX6BDD238TPYWX6",
+      "success_url": null,
+      "cancel_url": null,
+      "expires_at": "2026-10-01T11:02:11Z",
+      "created_at": "2026-10-01T09:02:11Z",
+      "updated_at": "2026-10-01T09:02:11Z"
+    }
+  }
+}

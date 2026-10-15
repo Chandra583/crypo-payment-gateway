@@ -1,0 +1,191 @@
+# Spectral ruleset for packages/api-contract/openapi.yaml (DESIGN II.2.1; 03-lld
+# §1.1 gate (a): naming, every operation has an operationId, every error
+# response references the problem schema). Runs in CI (api-contract job) and
+# locally via infrastructure/ci/api-contract/gate.sh. Severity "error" fails
+# the gate; nothing here may be downgraded to get green (RULES.md §8.1).
+extends: ['spectral:oas']
+
+# Spectral skips a `field` check when the field is absent, so every rule that
+# requires something starts with a `truthy` on it; otherwise a missing x-scope,
+# a missing $ref or a missing media type passes silently (found by the P1.T7
+# graph-03 review: a new operation with no scope and a text/html 500 passed).
+
+rules:
+  # Built-ins promoted to errors.
+  operation-operationId: error
+  operation-operationId-unique: error
+  operation-tags: error
+  operation-description: off
+  oas3-api-servers: error
+  oas3-unused-component: error
+  info-contact: error
+  info-description: error
+
+  gateway-path-v1-prefix:
+    description: Every path is versioned under /v1 (03-lld §1.2).
+    severity: error
+    given: '$.paths[*]~'
+    then:
+      function: pattern
+      functionOptions:
+        match: '^/v1/'
+
+  gateway-operation-id-camel-case:
+    description: operationIds are camelCase (they become client method names).
+    severity: error
+    given: '$.paths[*][get,post,patch,put,delete,head,options,trace].operationId'
+    then:
+      function: casing
+      functionOptions:
+        type: camel
+
+  gateway-operation-declares-scope:
+    description: Every operation names the scope it requires (03-lld §1.6; CR-10).
+    severity: error
+    given: '$.paths[*][get,post,patch,put,delete,head,options,trace]'
+    then:
+      - field: x-scope
+        function: truthy
+      - field: x-scope
+        function: enumeration
+        functionOptions:
+          values: [read, 'write:payments', 'write:payouts', admin, per-event]
+
+  gateway-error-responses-are-shared:
+    description: Every 4xx/5xx response is a $ref into components.responses, so one definition carries the problem schema (03-lld §4.3).
+    severity: error
+    resolved: false
+    given: "$.paths[*][get,post,patch,put,delete,head,options,trace].responses[?(@property >= '400' && @property <= '599')]"
+    then:
+      - field: $ref
+        function: truthy
+      - field: $ref
+        function: pattern
+        functionOptions:
+          match: '^#/components/responses/'
+
+  gateway-no-default-response:
+    description: No `default` responses; every status is named, so the error-response rules above see it.
+    severity: error
+    resolved: false
+    given: '$.paths[*][get,post,patch,put,delete,head,options,trace].responses'
+    then:
+      field: default
+      function: undefined
+
+  gateway-shared-responses-are-problem-json:
+    description: components.responses carry exactly one media type, application/problem+json, whose schema is the Problem document (RFC 9457; RULES.md §5.5).
+    severity: error
+    resolved: false
+    given: '$.components.responses[*]'
+    then:
+      - field: content
+        function: truthy
+      - field: content
+        function: length
+        functionOptions:
+          min: 1
+          max: 1
+      - field: content.application/problem+json.schema.$ref
+        function: truthy
+      - field: content.application/problem+json.schema.$ref
+        function: pattern
+        functionOptions:
+          match: '^#/components/schemas/Problem$'
+
+  gateway-success-responses-carry-request-id:
+    description: Every 2xx response declares the X-Request-Id header (03-lld §4.3).
+    severity: error
+    resolved: false
+    given: "$.paths[*][get,post,patch,put,delete,head,options,trace].responses[?(@property >= '200' && @property <= '299')]"
+    then:
+      field: headers.X-Request-Id
+      function: truthy
+
+  gateway-post-declares-idempotency-key:
+    description: Every POST declares the Idempotency-Key header parameter (RULES.md §5.3).
+    severity: error
+    given: '$.paths[*].post'
+    then:
+      - field: parameters
+        function: truthy
+      - field: parameters
+        function: schema
+        functionOptions:
+          schema:
+            type: array
+            contains:
+              type: object
+              properties:
+                name:
+                  const: Idempotency-Key
+                in:
+                  const: header
+              required: [name, in]
+
+  gateway-money-mutating-creates-require-idempotency-key:
+    description: Creates of payments, payment links, invoices, payouts and payout batches REQUIRE the key (03-lld §3).
+    severity: error
+    given: '$.paths[/v1/payments,/v1/payment_links,/v1/invoices,/v1/payouts,/v1/payout_batches].post'
+    then:
+      - field: parameters
+        function: truthy
+      - field: parameters
+        function: schema
+        functionOptions:
+          schema:
+            type: array
+            contains:
+              type: object
+              properties:
+                name:
+                  const: Idempotency-Key
+                required:
+                  const: true
+              required: [name, required]
+
+  gateway-schema-properties-snake-case:
+    description: Wire property names are snake_case (03-lld §2 conventions).
+    severity: error
+    given: '$.components.schemas[*].properties[*]~'
+    then:
+      function: casing
+      functionOptions:
+        type: snake
+
+  gateway-no-nullable-keyword:
+    description: OpenAPI 3.1 expresses null with type arrays or oneOf; `nullable` is 3.0 syntax and silently ignored.
+    severity: error
+    resolved: false
+    given: '$.components.schemas..nullable'
+    then:
+      function: undefined
+
+  gateway-payment-status-is-closed:
+    description: The payment status enum is pinned to charter §2.7 and must not grow within v1.
+    severity: error
+    given: '$.components.schemas.PaymentStatus.enum'
+    then:
+      function: length
+      functionOptions:
+        min: 12
+        max: 12
+
+  gateway-problem-catalog-is-twenty:
+    description: The problem slug catalog closes at exactly 20 (P-02).
+    severity: error
+    given: '$.x-problem-slugs'
+    then:
+      function: length
+      functionOptions:
+        min: 20
+        max: 20
+
+  gateway-problem-catalog-statuses:
+    description: Every catalog entry carries its pinned HTTP status (03-lld §4.3).
+    severity: error
+    given: '$.x-problem-slugs[*]'
+    then:
+      function: enumeration
+      functionOptions:
+        values: [400, 401, 402, 403, 404, 409, 429, 500, 503]

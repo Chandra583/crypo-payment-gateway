@@ -36,7 +36,7 @@ Node 22 LTS + pnpm via Corepack (`.nvmrc`, `package.json` `engines`/`packageMana
 - Per-workspace: `pnpm --filter @gateway/<name> run <script>`
 - Health check: every service serves `GET /v1/health` (the signer's frozen route, 02-lld §9.1)
 
-**CI status:** the two 02-bootstrap §35 baseline lanes (`lint-typecheck`, `tests`) are wired and real. **All six security gates are implemented and fail closed on real findings** (secret scan, dependency audit, SAST, bundle scan, headers/CSP, and since P1.T3.S1 the IaC scan: credential-free Terraform plans → Trivy → the signer-zone policy in `infrastructure/ci/iac-policy`). The Spectral / OpenAPI breaking-change / changelog job is a fail-closed placeholder until P1.T7 lands `openapi.yaml`. It is in `ci-gates-complete`'s `needs`, so **`ci-gates-complete` is red until P1.T7**. That red is by design; never soften a gate to go green (RULES.md §4.4, §8.1).
+**CI status:** the two 02-bootstrap §35 baseline lanes (`lint-typecheck`, `tests`) are wired and real. **All six security gates are implemented and fail closed on real findings** (secret scan, dependency audit, SAST, bundle scan, headers/CSP, and since P1.T3.S1 the IaC scan: credential-free Terraform plans → Trivy → the signer-zone policy in `infrastructure/ci/iac-policy`). **Since P1.T7.S1 the Spectral / OpenAPI breaking-change / changelog job is real too** (`infrastructure/ci/api-contract/gate.sh`: Spectral over `packages/api-contract/openapi.yaml`, codegen drift, oasdiff against the base ref — `/v1` is additive-only — and spec-diff ⇒ changelog-diff). Every job in `ci-gates-complete`'s `needs` is a real check; never soften a gate to go green (RULES.md §4.4, §8.1).
 
 ## Agent-guidance files — this file is the only one
 
@@ -72,4 +72,4 @@ Graph usage policy, node contract, result states, and output standard: `docs/GRA
 
 ## Uncertainty — never assume silently (02-bootstrap §40)
 
-Hit an un-pinned question? Search `docs/DECISION_LOG.md` (the live GD register, GD-01…GD-65) first — it is almost certainly there with an owner, default, and needed-by date. Follow a pinned default; otherwise stop and escalate to the owner. New ambiguity = new GD row (+ ADR if architectural). `UNVERIFIABLE` is never recorded as done (PHASES.md §0). Blockers to keep surfacing: GD-56 (blocks mainnet alpha), GD-01 (blocks GA), GD-05/GD-10 (block Q1 exit).
+Hit an un-pinned question? Search `docs/DECISION_LOG.md` (the live GD register, GD-01…GD-66) first — it is almost certainly there with an owner, default, and needed-by date. Follow a pinned default; otherwise stop and escalate to the owner. New ambiguity = new GD row (+ ADR if architectural). `UNVERIFIABLE` is never recorded as done (PHASES.md §0). Blockers to keep surfacing: GD-56 (blocks mainnet alpha), GD-01 (blocks GA), GD-05/GD-10 (block Q1 exit).
