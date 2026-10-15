@@ -30,7 +30,9 @@ import {
   FUNCTIONS,
   GRANT_CLASSES,
   COMPOSITE_FOREIGN_KEYS,
+  DATA_FILES,
   DATA_TABLES,
+  FROZEN_FILES,
   MANIFEST,
   MIGRATION_FILES,
   NON_MONEY_AMOUNT_COLUMNS,
@@ -225,6 +227,17 @@ export function checkMigrations(sources: readonly MigrationSource[]): Violation[
       add('files', n, 'file name must be NNN_snake_case.sql');
   }
 
+  for (const source of sources) {
+    const frozen = FROZEN_FILES[source.file as keyof typeof FROZEN_FILES];
+    if (frozen === undefined) continue;
+    const got = createHash('sha256').update(source.content).digest('hex').slice(0, 16);
+    if (got !== frozen)
+      v.push({
+        rule: 'pinned',
+        file: source.file,
+        message: `a frozen file changed (pin ${frozen}, now ${got}): ship a new forward migration instead`,
+      });
+  }
   const parsed: ParsedMigration[] = [];
   for (const source of sources) {
     // sections -------------------------------------------------------------
@@ -573,8 +586,23 @@ function targetsOf(s: string): string[] {
   return one === null ? [] : [one[1] as string];
 }
 
+/** A quoted literal whose text is a number: Postgres would coerce or round it into a numeric column. */
+const NUMERIC_STRING = /'\s*[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?\s*'/;
+
 function checkShapes(p: ParsedMigration, add: Add): void {
   const f = p.file;
+  for (const s of [...p.up, ...p.down].map((x) => x.text)) {
+    if (/^(?:INSERT INTO|DELETE FROM) /.test(s)) {
+      if (!(DATA_FILES as readonly string[]).includes(f))
+        add(
+          'statement-shape',
+          f,
+          `data rows only in the generated catalog files: ${s.slice(0, 80)}`,
+        );
+      if (s.startsWith('INSERT INTO ') && NUMERIC_STRING.test(s))
+        add('statement-shape', f, `a number written as a quoted string: ${s.slice(0, 80)}`);
+    }
+  }
   const own = new Set([
     ...p.tables.map((t) => t.name),
     ...(ALTERS[f as keyof typeof ALTERS] ?? []),

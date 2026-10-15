@@ -4,8 +4,10 @@
  * 2026-10-15 (GD-10 RULED; docs/ASSET_CATALOG.md has each row's issuer source).
  *
  * This file is reference data, reviewed like a migration (RULES.md §6.10):
- * `backend/migrations` renders 007 from it and a spec requires the SQL to
- * match exactly. Runtime code never reads it: decimals live only in `assets`
+ * `backend/migrations` rendered 007 from it. 007 is now frozen (its hash is
+ * pinned): a later change here ships as a NEW forward migration, and the DB
+ * gate proves the loaded tables equal this file, whole (P1.T8 verifier M1).
+ * Runtime code never reads it: decimals live only in `assets`
  * (02-lld §1.2) and limits only in `chain_policy` (RULES.md §3.17).
  *
  * Operator rulings applied (2026-10-15):
@@ -399,13 +401,14 @@ const HIGH_VALUE_TIER_USD_MINOR = 5_000_000n;
 
 /**
  * Dust floors ≈ $0.01 rounded down to a power of ten (operator ruling
- * 2026-10-15), at prices assumed when drafted (ETH ≈ $3 000, BNB ≈ $650,
- * POL ≈ $0.25, TRX ≈ $0.25; stablecoins $1). Reviewed, not computed at run time.
+ * 2026-10-15), at the prices the P1.T8 verifier read on 2026-10-15 (ETH ≈
+ * $2 360, BNB ≈ $716, POL ≈ $0.093, TRX ≈ $0.33; stablecoins $1). Reviewed,
+ * not computed at run time; GD-83 (ii) re-derives them on a >10× price move.
  */
 const NATIVE_DUST: Readonly<Record<string, bigint>> = {
   ETH: 10n ** 12n,
   BNB: 10n ** 13n,
-  POL: 10n ** 16n,
+  POL: 10n ** 17n,
   TRX: 10n ** 4n,
 };
 const stablecoinDust = (decimals: number): bigint => 10n ** BigInt(decimals - 2);

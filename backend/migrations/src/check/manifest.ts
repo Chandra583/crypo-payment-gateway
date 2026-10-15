@@ -106,6 +106,24 @@ export const ALTERS: Readonly<Partial<Record<MigrationFile, readonly string[]>>>
 export const DATA_TABLES = ['chains', 'assets', 'chain_policy'] as const;
 
 /**
+ * The only files that may carry data rows: generated from the reviewed
+ * catalog (P1.T8 verifier M2: a hand-written INSERT in any other file, even
+ * one whose ALTERS lists the table, is refused).
+ */
+export const DATA_FILES = ['007_chain_catalog.sql'] as const;
+
+/**
+ * Whole files frozen once reviewed: the first 16 hex digits of the SHA-256 of
+ * the file. A catalog change after 007 ships as a new forward migration, never
+ * as a rewrite of 007, which shared databases would never re-apply (P1.T8
+ * verifier M1; RULES.md §6.9 forward-only). The DB gate's pristine step
+ * proves the loaded tables still equal the catalog.
+ */
+export const FROZEN_FILES: Readonly<Partial<Record<MigrationFile, string>>> = {
+  '007_chain_catalog.sql': 'bbebb319505b4c93',
+};
+
+/**
  * app_rw privilege classes (operator decision 2026-10-14; R and the
  * insert-only catalog of the ledger tightened by the P1.T5 review):
  *   R  read-only:         SELECT (the catalog: decimals live only in assets)

@@ -57,7 +57,7 @@ describe('the GD-10 catalog (operator-confirmed 2026-10-15)', () => {
     expect(dust('bsc', 'asset_usdt_bsc')).toBe(10n ** 16n);
     expect(dust('ethereum', null)).toBe(10n ** 12n);
     expect(dust('bsc', null)).toBe(10n ** 13n);
-    expect(dust('polygon', null)).toBe(10n ** 16n);
+    expect(dust('polygon', null)).toBe(10n ** 17n);
     expect(dust('tron', null)).toBe(10_000n);
     expect(dust('tron-nile', null)).toBe(10_000n);
   });

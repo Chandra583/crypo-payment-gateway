@@ -1,8 +1,11 @@
 /**
- * Migration 007 is exactly the reviewed catalog (P1.T8.S1): the file equals
- * the rendering of @gateway/config's catalog, and that catalog keeps its rules.
- * A hand edit to the SQL, or a catalog change without regenerating, fails here.
- * `pnpm run gen:catalog` runs this spec with WRITE_CATALOG=1 to (re)write it.
+ * Migration 007 is the reviewed catalog as of P1.T8.S1: the file equals the
+ * rendering of @gateway/config's catalog, and that catalog keeps its rules.
+ * 007 is FROZEN (manifest.ts FROZEN_FILES): once it may have run anywhere, a
+ * catalog change ships as a new forward migration. When that first happens,
+ * this render-equality test is retired (it then fails by design), and the DB
+ * gate's pristine step (catalog-tables.pristine.ts) carries the guarantee
+ * that the loaded tables equal the catalog, whole.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';

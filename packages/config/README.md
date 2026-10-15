@@ -8,7 +8,7 @@ Typed env/config schemas per service, and the reviewed chain/asset catalog.
 
 ## The catalog
 
-`src/catalog.ts` is the operator-confirmed list (GD-10; `docs/ASSET_CATALOG.md` has each row's issuer source and the explorer cross-check): 14 chains, 14 native coins, 18 stablecoins, and 32 `chain_policy` rows. `catalogProblems()` holds its rules (ChainKeys exactly, lower-case EVM / base58 TRON addresses, USDT/USDC only at launch, one native per chain, a policy row per token, the tier on chain-wide rows only), each proven by a planted defect in `catalog.spec.ts`. `backend/migrations` renders migration 007 from it; edit the catalog, then `pnpm --filter @gateway/migrations run gen:catalog`, never the SQL.
+`src/catalog.ts` is the operator-confirmed list (GD-10; `docs/ASSET_CATALOG.md` has each row's issuer source and the explorer cross-check): 14 chains, 14 native coins, 18 stablecoins, and 32 `chain_policy` rows. `catalogProblems()` holds its rules (ChainKeys exactly, lower-case EVM / base58 TRON addresses, USDT/USDC only at launch, one native per chain, a policy row per token, the tier on chain-wide rows only), each proven by a planted defect in `catalog.spec.ts` (20 tests, 15 planted defects; 21 with the package test). `backend/migrations` rendered migration 007 from it, and 007 is frozen: a later change here ships as a new forward migration, and the DB gate proves the loaded tables equal this catalog, whole.
 
 ## Owning design docs
 
