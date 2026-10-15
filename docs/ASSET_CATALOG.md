@@ -1,6 +1,6 @@
 # Asset catalog — GD-10 draft (for operator confirmation)
 
-**Status: DRAFT, AWAITING_HUMAN.** Operator answers 2026-10-15: **Q2** accept USDT0; **Q3** use the testnet tokens that exist; **Q4** lower-case EVM addresses in the DB; **Q1** "accept multi token", read as both Binance-Peg tokens on BSC (operator to confirm), **plus a request to accept the operator's own AVG token** (GD-82: ruled **not at launch**; the operator supplies its contract later, and a charter §2.2 amendment comes first). Nothing here is loaded anywhere. P1.T8.S1 (`packages/config` catalog file → `chains`, `assets`, `chain_policy`) stays `blocked(O2)` until the operator confirms this list (GD-10; PHASES P1.T8.S1). Drafted 2026-10-15 from the issuers' own published pages; every row names its source.
+**Status: CONFIRMED by the operator 2026-10-15 (GD-10 RULED).** Operator answers 2026-10-15: **Q2** accept USDT0; **Q3** use the testnet tokens that exist; **Q4** lower-case EVM addresses in the DB; **Q1** both Binance-Peg tokens on BSC ("accept multi token", confirmed), **plus a request to accept the operator's own AVG token** (GD-82: ruled **not at launch**; the operator supplies its contract later, and a charter §2.2 amendment comes first). Nothing here is loaded anywhere. P1.T8.S1 (`packages/config` catalog file → `chains`, `assets`, `chain_policy`) stays `blocked(O2)` until the operator confirms this list (GD-10; PHASES P1.T8.S1). Drafted 2026-10-15 from the issuers' own published pages; every row names its source.
 
 Charter §2.2: "Assets: native coin + USDT + USDC per chain **where they exist** (canonical contract addresses resolved at implementation)." This draft resolves "where they exist" against the issuers, and that turns out to be the main finding:
 
@@ -14,14 +14,14 @@ So the charter's "USDT and USDC on every chain" is not available issuer-native; 
 
 Asset ids follow the 04-lld §2.2 pattern `asset_<symbol>_<chain>` (`^asset_[a-z0-9_]+$`; hyphens become `_`, GD-70).
 
-| Chain | Asset | Contract | Decimals | Issuer / provenance | Source | Draft verdict |
+| Chain | Asset | Contract | Decimals | Issuer / provenance | Source | Verdict |
 |---|---|---|---|---|---|---|
 | ethereum | ETH | native | 18 | native | — | include |
 | ethereum | USDT | `0xdac17f958d2ee523a2206206994597c13d831ec7` | 6 | Tether (native) | [Tether supported protocols][tether] | include |
 | ethereum | USDC | `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48` | 6 † | Circle (native) | [Circle USDC addresses][circle] | include |
 | bsc | BNB | native | 18 | native | — | include |
-| bsc | USDT | `0x55d398326f99059fF775485246999027B3197955` | **18** ‡ | Binance-Peg BSC-USD (Binance, not Tether) | secondary only ([Coinranking][bscusd-cr], [CoinGecko][bscusd-cg]); BscScan refused automated reads | include (Q1, as read; confirm) |
-| bsc | USDC | `0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d` | **18?** ‡ | Binance-Peg USDC (Binance, not Circle) | secondary only; decimals unconfirmed | include (Q1, as read; confirm) |
+| bsc | USDT | `0x55d398326f99059fF775485246999027B3197955` | **18** ‡ | Binance-Peg BSC-USD (Binance, not Tether) | secondary only ([Coinranking][bscusd-cr], [CoinGecko][bscusd-cg]); BscScan refused automated reads | include (Q1) |
+| bsc | USDC | `0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d` | **18?** ‡ | Binance-Peg USDC (Binance, not Circle) | secondary only; decimals unconfirmed | include (Q1) |
 | polygon | POL | native | 18 | native (POL replaced MATIC as the gas token, 2024) | — | include |
 | polygon | USDT | `0xc2132D05D31c914a87C6611C10748AEb04B58e8F` | 6 † | USDT0 (Tether-endorsed OFT; formerly PoS-bridged USDT at the same address) | [USDT0 deployments][usdt0] | include (Q2) |
 | polygon | USDC | `0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359` | 6 † | Circle (native) | [Circle][circle] | include |
@@ -40,7 +40,7 @@ Asset ids follow the 04-lld §2.2 pattern `asset_<symbol>_<chain>` (`^asset_[a-z
 
 ## Testnets (sandbox; RULES.md §5.9)
 
-| Chain | Asset | Contract | Decimals | Provenance | Source | Draft verdict |
+| Chain | Asset | Contract | Decimals | Provenance | Source | Verdict |
 |---|---|---|---|---|---|---|
 | ethereum-sepolia | ETH | native | 18 | native | — | include |
 | ethereum-sepolia | USDC | `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238` | 6 † | Circle testnet | [Circle][circle] | include |
