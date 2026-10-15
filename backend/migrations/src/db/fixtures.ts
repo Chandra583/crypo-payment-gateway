@@ -124,6 +124,7 @@ export interface Leg {
   readonly minor?: string;
   /** …crypto leg amount (base units) with the catalog asset. */
   readonly base?: string;
+  /** A 04-lld §3.3 event type (migration 005 CHECKs it); defaults to 'adjustment'. */
   readonly eventType?: string;
   readonly sourceId?: string;
   readonly reversalOf?: string;
@@ -144,7 +145,7 @@ export async function insertLeg(
     leg.minor ?? null,
     leg.base ?? null,
     leg.base === undefined ? null : ASSET,
-    leg.eventType ?? 'test_event',
+    leg.eventType ?? 'adjustment',
     leg.sourceId ?? leg.group,
     leg.reversalOf ?? null,
   ];

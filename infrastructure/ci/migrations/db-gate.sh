@@ -5,13 +5,18 @@
 # any shared environment: it starts its own throwaway Postgres on a random
 # loopback port and removes it on exit.
 #
-#   1. migrate up through the CLI (all four migrations apply)
+#   1. migrate up through the CLI (every file in backend/migrations/sql applies)
 #   2. migrate up again (nothing to apply: the ledger of applied files holds)
 #   3. migrate down all, then up (the Down sections are complete and in order)
 #   4. the DB suite (backend/migrations/src/**/*.dbtest.ts): catalog fingerprint
 #      across down/up, CHECKs, the app_rw privilege matrix, append-only ledger,
 #      balanced-group trigger incl. the temp-table shadow attack, partitions,
 #      outbox, idempotency storage
+#   5. the ledger DB suite (packages/ledger, P1.T6.S2), as app_rw: every rule's
+#      exact §3.3 legs (seeded property tests; LEDGER_PROPERTY_SEED replays a
+#      run), replay no-op, refusals leave nothing, unbalanced dies at COMMIT,
+#      R3 bound to the recorded sweep, forced-interleaving races, derived
+#      balances against a model
 #
 # Any failure fails the gate, a missing tool included. Never loosen a step to
 # get green (RULES.md §4.4, §8.1). The image below must equal the compose pin
@@ -48,7 +53,7 @@ umask 077
 PASSWORD="$(node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex'))")"
 printf 'POSTGRES_USER=gateway\nPOSTGRES_DB=gateway\nPOSTGRES_PASSWORD=%s\n' "$PASSWORD" >"$WORK/pg.env"
 
-echo '── migrations · 0/4 throwaway postgres (loopback, random port)'
+echo '── migrations · 0/5 throwaway postgres (loopback, random port)'
 docker run -d --name "$CONTAINER" --env-file "$WORK/pg.env" -p 127.0.0.1::5432 "$PG_IMAGE" >/dev/null ||
   fail 'could not start postgres'
 # The image's init phase runs a socket-only server, so readiness is probed over
@@ -76,11 +81,14 @@ PORT="$(docker port "$CONTAINER" 5432/tcp | sed -n 's/^127\.0\.0\.1:\([0-9][0-9]
 export MIGRATIONS_DATABASE_URL="postgres://gateway:$PASSWORD@127.0.0.1:$PORT/gateway"
 export MIGRATIONS_TEST_DATABASE_URL="$MIGRATIONS_DATABASE_URL"
 
-pnpm --dir "$ROOT" exec turbo run build --filter=@gateway/migrations... >"$WORK/build.log" 2>&1 || {
+pnpm --dir "$ROOT" exec turbo run build --filter=@gateway/migrations... --filter=@gateway/ledger... >"$WORK/build.log" 2>&1 || {
   cat "$WORK/build.log" >&2
   fail 'build failed'
 }
 migrate() { node "$PKG/dist/cli.js" "$@"; }
+# Every file in sql/ is a migration; the runner must apply exactly that many.
+MIGRATIONS="$(find "$PKG/sql" -maxdepth 1 -name '[0-9][0-9][0-9]_*.sql' | wc -l | tr -d ' ')"
+[ "$MIGRATIONS" -gt 0 ] || fail 'no migrations found in backend/migrations/sql'
 
 expect_count() { # <label> <expected> <cli output>
   local got
@@ -88,23 +96,31 @@ expect_count() { # <label> <expected> <cli output>
   [ "$got" = "$2" ] || fail "$1: expected $2 migration(s), got '${got:-none}'"
 }
 
-echo '── migrations · 1/4 up'
+echo '── migrations · 1/5 up'
 out="$(migrate up)" || fail 'migrate up failed'
 printf '%s\n' "$out"
-expect_count 'first up' 4 "$out"
+expect_count 'first up' "$MIGRATIONS" "$out"
 
-echo '── migrations · 2/4 up again is a no-op'
+echo '── migrations · 2/5 up again is a no-op'
 out="$(migrate up)" || fail 'second migrate up failed'
 expect_count 'second up' 0 "$out"
 
-echo '── migrations · 3/4 down all, then up'
+echo '── migrations · 3/5 down all, then up'
 out="$(MIGRATIONS_ALLOW_DOWN=1 migrate down all)" || fail 'migrate down all failed'
 printf '%s\n' "$out"
-expect_count 'down all' 4 "$out"
+expect_count 'down all' "$MIGRATIONS" "$out"
 out="$(migrate up)" || fail 'migrate up after down failed'
-expect_count 'up after down' 4 "$out"
+expect_count 'up after down' "$MIGRATIONS" "$out"
 
-echo '── migrations · 4/4 DB suite'
+echo '── migrations · 4/5 DB suite'
 pnpm --dir "$ROOT" --filter @gateway/migrations run test:db || fail 'DB suite failed'
+
+echo '── migrations · 5/5 ledger DB suite (posting rules R1–R9)'
+# The property seed is chosen here and logged, so any run (green or red) can be
+# replayed exactly with LEDGER_PROPERTY_SEED=<seed>.
+LEDGER_PROPERTY_SEED="${LEDGER_PROPERTY_SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')}"
+export LEDGER_PROPERTY_SEED
+echo "ledger property seed: $LEDGER_PROPERTY_SEED"
+pnpm --dir "$ROOT" --filter @gateway/ledger run test:db || fail "ledger DB suite failed (seed $LEDGER_PROPERTY_SEED)"
 
 echo 'migrations gate: PASS'

@@ -19,6 +19,8 @@ interface Mutation {
   readonly find: string;
   readonly replace: string;
   readonly rule: RuleId;
+  /** When another check could fire the same rule id, the message proves which one did. */
+  readonly message?: string;
 }
 
 const M: readonly Mutation[] = [
@@ -502,6 +504,120 @@ const M: readonly Mutation[] = [
       "ALTER FUNCTION assert_group_balanced() SET search_path = public, pg_temp;\n-- Balance invariant (D §3.4 verbatim): per txn_group_id and per unit, debits\n-- equal credits, checked at COMMIT.\nCREATE OR REPLACE FUNCTION assert_group_balanced() RETURNS trigger AS $$\nBEGIN\n  IF EXISTS (\n    SELECT 1 FROM ledger_entries\n    WHERE txn_group_id = NEW.txn_group_id\n    GROUP BY COALESCE(asset_id,'USD')\n    HAVING SUM(CASE direction WHEN 'debit'  THEN COALESCE(amount_minor, amount_base) ELSE 0 END)\n        <> SUM(CASE direction WHEN 'credit' THEN COALESCE(amount_minor, amount_base) ELSE 0 END)\n  ) THEN RAISE EXCEPTION 'unbalanced ledger group %', NEW.txn_group_id;\n  END IF;\n  RETURN NULL;\nEND $$ LANGUAGE plpgsql;\nCREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries\n  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION assert_group_balanced();\n-- GD-68 (ruled 2026-10-14): without this pin the check above reads whatever\n-- `ledger_entries` the inserting session resolves first, and a temp table of\n-- that name makes every group look balanced.\n",
     rule: 'functions',
   },
+  // --- Migration 005 (P1.T6 ledger hardening).
+  {
+    name: '005: the reversal-once index removed (a leg could be reversed twice)',
+    file: '005_ledger_hardening.sql',
+    find: 'CREATE UNIQUE INDEX ledger_entries_reversal_once_uq ON ledger_entries (reversal_of)\n  WHERE reversal_of IS NOT NULL;\n',
+    replace: '',
+    rule: 'append-only',
+  },
+  {
+    name: '005: an event type dropped from the CHECK',
+    file: '005_ledger_hardening.sql',
+    find: "  'adjustment','entry_reversed')) NOT VALID;",
+    replace: "  'entry_reversed')) NOT VALID;",
+    rule: 'vocabulary',
+  },
+  {
+    name: '005: the amount-form trigger removed',
+    file: '005_ledger_hardening.sql',
+    find: 'CREATE TRIGGER ledger_entries_leg_matches_account BEFORE INSERT ON ledger_entries\n  FOR EACH ROW EXECUTE FUNCTION assert_leg_matches_account();\n',
+    replace: '',
+    rule: 'append-only',
+  },
+  {
+    name: '005: the down section forgets the index',
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace: '',
+    rule: 'down-symmetry',
+  },
+  {
+    name: '005: an index on a table 005 may not alter',
+    file: '005_ledger_hardening.sql',
+    find: 'CREATE UNIQUE INDEX ledger_entries_reversal_once_uq',
+    replace:
+      'CREATE INDEX payments_x_ix ON payments (state);\nCREATE UNIQUE INDEX ledger_entries_reversal_once_uq',
+    rule: 'statement-shape',
+  },
+  {
+    name: '005: the amount-form trigger function returns NULL (would drop every leg)',
+    file: '005_ledger_hardening.sql',
+    find: '  RETURN NEW;\nEND\n$fn$;',
+    replace: '  RETURN NULL;\nEND\n$fn$;',
+    rule: 'pinned',
+  },
+  {
+    name: '005: a second action smuggled into the NOT VALID CHECK statement',
+    file: '005_ledger_hardening.sql',
+    find: "  'adjustment','entry_reversed')) NOT VALID;",
+    replace:
+      "  'adjustment','entry_reversed')) NOT VALID, DISABLE TRIGGER ledger_balance_chk, ADD CONSTRAINT ledger_entries_x_check CHECK (true) NOT VALID;",
+    rule: 'statement-shape',
+    message: 'exactly one action',
+  },
+  {
+    name: '005: the down section drops an index migration 003 created',
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace: 'DROP INDEX ledger_entries_reversal_once_uq;\nDROP INDEX ledger_entries_once_uq;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: "005: the down section drops 003's append-only trigger",
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace:
+      'DROP INDEX ledger_entries_reversal_once_uq;\nDROP TRIGGER ledger_entries_immutable ON ledger_entries;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: "005: the down section drops 003's primary key",
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace:
+      'DROP INDEX ledger_entries_reversal_once_uq;\nALTER TABLE ledger_entries DROP CONSTRAINT ledger_entries_pkey;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: "005: the down section drops 001's partition function",
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace:
+      'DROP INDEX ledger_entries_reversal_once_uq;\nDROP FUNCTION ensure_monthly_partitions(regclass, integer, timestamptz);\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: "005: the down section revokes 001's schema usage from app_rw",
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace:
+      'DROP INDEX ledger_entries_reversal_once_uq;\nREVOKE USAGE ON SCHEMA public FROM app_rw;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: "005: the down section drops 001's citext extension",
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace: 'DROP INDEX ledger_entries_reversal_once_uq;\nDROP EXTENSION citext;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: '005: the down section drops a trigger on a table 005 may not alter',
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace:
+      'DROP INDEX ledger_entries_reversal_once_uq;\nDROP TRIGGER payments_set_updated_at ON payments;\n',
+    rule: 'statement-shape',
+    message: 'acts on payments',
+  },
 ];
 
 describe('every convention rule is proven to fire (RULES.md §8.11)', () => {
@@ -521,6 +637,13 @@ describe('every convention rule is proven to fire (RULES.md §8.11)', () => {
     );
     const fired = checkMigrations(mutated);
     expect(fired.map((x) => x.rule)).toContain(m.rule);
+    if (m.message !== undefined) {
+      const { message } = m;
+      expect(
+        fired.filter((x) => x.rule === m.rule).map((x) => x.message),
+        `a ${m.rule} violation mentioning "${message}"`,
+      ).toEqual(expect.arrayContaining([expect.stringContaining(message)]));
+    }
   });
 
   it('covers every rule id at least once', () => {

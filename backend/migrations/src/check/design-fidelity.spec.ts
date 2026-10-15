@@ -8,6 +8,7 @@
  * at the bottom prove the comparison is not vacuous (RULES.md §8.11).
  */
 import { describe, expect, it } from 'vitest';
+import { LEDGER_EVENT_TYPES } from '@gateway/shared';
 import { DEVIATIONS, MANIFEST_28, PINNED_STATEMENTS, REGISTRY_53 } from './manifest.js';
 import { parseMigration, pinKey, pinOf, type MigrationSource } from './rules.js';
 import { loadMigrationSources, readRepoFile } from './load.js';
@@ -43,6 +44,27 @@ const ADDITIONS: readonly (readonly [RegExp, string])[] = [
   [
     /^ALTER TABLE payments ADD CONSTRAINT payments_deposit_address_id_fkey FOREIGN KEY \(deposit_address_id\) REFERENCES deposit_addresses\(id\)$/,
     'DEVIATIONS.deferredForeignKeys',
+  ],
+  // Migration 005 (P1.T6, operator ruling 2026-10-14 on GD-75 iii and v).
+  [
+    /^CREATE UNIQUE INDEX ledger_entries_reversal_once_uq ON ledger_entries \(reversal_of\) WHERE reversal_of IS NOT NULL$/,
+    'GD-75 (iii): a leg is reversed at most once',
+  ],
+  [
+    /^ALTER TABLE ledger_entries ADD CONSTRAINT ledger_entries_event_type_check CHECK \(event_type IN \([^)]*\)\) NOT VALID$/,
+    'GD-75 (v): event_type is a §3.3 posting-rule name (list checked by rules.ts)',
+  ],
+  [
+    /^ALTER TABLE ledger_entries VALIDATE CONSTRAINT ledger_entries_event_type_check$/,
+    'expand-only: CHECK added NOT VALID, then validated (04-lld §7.4)',
+  ],
+  [
+    /^CREATE FUNCTION assert_leg_matches_account\(\) RETURNS trigger /,
+    'GD-75 (v): amount form matches the account (§2.7)',
+  ],
+  [
+    /^CREATE TRIGGER ledger_entries_leg_matches_account BEFORE INSERT ON ledger_entries FOR EACH ROW EXECUTE FUNCTION assert_leg_matches_account\(\)$/,
+    'GD-75 (v)',
   ],
   [
     /^SELECT ensure_monthly_partitions\('(chain_txs|webhook_deliveries)'\)$/,
@@ -176,6 +198,18 @@ describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
     expect([...names].sort()).toEqual([...REGISTRY_53].sort());
   });
 
+  it('LEDGER_EVENT_TYPES is the §3.3 posting-rule event_type column, verbatim', () => {
+    const section = design.slice(
+      design.indexOf('### 3.3 Posting rules'),
+      design.indexOf('### 3.4 Invariants'),
+    );
+    const names = section
+      .split('\n')
+      .filter((line) => /^\| R[0-9]/.test(line))
+      .map((line) => /`([a-z_]+)`/.exec(line.split('|')[2] ?? '')?.[1]);
+    expect(names).toEqual([...LEDGER_EVENT_TYPES]);
+  });
+
   it('the design defines all 28 tables and the §3.4 balance function', () => {
     expect(ourTableNames.filter((t) => !designTables.has(t))).toEqual([]);
     expect(
@@ -187,7 +221,7 @@ describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
     expect(designOnOurTables.length).toBeGreaterThan(20);
   });
 
-  it('migrations 001–004 are the design text plus the named deviations and additions', () => {
+  it('the migrations are the design text plus the named deviations and additions', () => {
     expect(fidelityProblems(pristine)).toEqual([]);
   });
 
