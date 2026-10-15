@@ -584,6 +584,32 @@ const M: readonly Mutation[] = [
     message: 'never created',
   },
   {
+    name: "005: the down section drops 001's partition function",
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace:
+      'DROP INDEX ledger_entries_reversal_once_uq;\nDROP FUNCTION ensure_monthly_partitions(regclass, integer, timestamptz);\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: "005: the down section revokes 001's schema usage from app_rw",
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace:
+      'DROP INDEX ledger_entries_reversal_once_uq;\nREVOKE USAGE ON SCHEMA public FROM app_rw;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: "005: the down section drops 001's citext extension",
+    file: '005_ledger_hardening.sql',
+    find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',
+    replace: 'DROP INDEX ledger_entries_reversal_once_uq;\nDROP EXTENSION citext;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
     name: '005: the down section drops a trigger on a table 005 may not alter',
     file: '005_ledger_hardening.sql',
     find: 'DROP INDEX ledger_entries_reversal_once_uq;\n',

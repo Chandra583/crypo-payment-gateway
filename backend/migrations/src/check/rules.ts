@@ -800,13 +800,15 @@ function checkDown(p: ParsedMigration, add: Add): void {
       add('down-symmetry', f, `function ${fn[1] as string} is never dropped`);
     }
   }
-  // A Down drop by name undoes something this file's Up created, never an
-  // object of an earlier migration (it would outlive its own migration's Down).
+  // A Down drop by name (index, trigger, constraint, function, schema usage,
+  // extension) undoes something this file's Up created, never an object of an
+  // earlier migration (it would outlive its own migration's Down).
   const upTexts = p.up.map((x) => x.text);
   for (const s of downTexts) {
     const dIdx = new RegExp(`^DROP INDEX (${IDENT})$`).exec(s);
     const dTrg = new RegExp(`^DROP TRIGGER (${IDENT}) ON (${IDENT})$`).exec(s);
     const dCon = new RegExp(`^ALTER TABLE (${IDENT}) DROP CONSTRAINT (${IDENT})$`).exec(s);
+    const dFn = new RegExp(`^DROP FUNCTION (${IDENT})\\(`).exec(s);
     const made =
       dIdx !== null
         ? upTexts.some((u) =>
@@ -824,7 +826,15 @@ function checkDown(p: ParsedMigration, add: Add): void {
                   `ALTER TABLE ${dCon[1] as string} ADD CONSTRAINT ${dCon[2] as string} `,
                 ),
               )
-            : true;
+            : dFn !== null
+              ? upTexts.some((u) =>
+                  new RegExp(`^CREATE (?:OR REPLACE )?FUNCTION ${dFn[1] as string}\\(`).test(u),
+                )
+              : s === 'REVOKE USAGE ON SCHEMA public FROM app_rw'
+                ? upTexts.includes('GRANT USAGE ON SCHEMA public TO app_rw')
+                : s === 'DROP EXTENSION citext'
+                  ? upTexts.includes('CREATE EXTENSION IF NOT EXISTS citext')
+                  : true;
     if (!made) add('down-symmetry', f, `the down section drops what its up never created: ${s}`);
   }
   // Objects added to a table an earlier migration created are not removed by
