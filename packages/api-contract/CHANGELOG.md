@@ -4,6 +4,10 @@ Every change to `openapi.yaml` ships an entry here in the same PR; CI refuses a 
 
 ## Unreleased
 
+### 2026-10-15 — RULES.md §8.11 proof (do not merge)
+
+- Removed `GET /v1/rates` (`listRates`). A deliberately breaking change: CI's oasdiff step must reject it, since `/v1` is additive-only (RULES.md §5.1).
+
 ### 2026-10-14 — review corrections before first release (P1.T7 graph-03 review)
 
 Unreleased contract, so these correct the initial entry below rather than change a published surface.

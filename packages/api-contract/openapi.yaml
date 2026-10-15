@@ -1532,48 +1532,6 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
-  /v1/rates:
-    get:
-      operationId: listRates
-      tags: [rates]
-      summary: Non-binding rate preview
-      x-scope: read
-      parameters:
-        - name: currency
-          in: query
-          required: true
-          schema:
-            $ref: '#/components/schemas/Currency'
-        - name: pairs
-          in: query
-          required: true
-          description: Comma-separated `ASSET:chain` pairs, e.g. `USDT:tron,USDC:base`.
-          schema:
-            type: string
-            pattern: '^[A-Z]{3,5}:[a-z]+(,[A-Z]{3,5}:[a-z]+)*$'
-      responses:
-        '200':
-          description: Rates for the requested pairs.
-          headers:
-            X-Request-Id:
-              $ref: '#/components/headers/XRequestId'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RateList'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
-        '500':
-          $ref: '#/components/responses/InternalError'
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-
   /v1/balances:
     get:
       operationId: getBalance
