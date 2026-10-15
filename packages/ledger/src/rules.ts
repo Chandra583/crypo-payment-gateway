@@ -102,7 +102,8 @@ export function postSubscriptionCharge(
         {
           account: rev,
           direction: 'credit',
-          amount: usd(amount),
+          // RULES.md §8.11 proof (do not merge): one minor unit short, so R1 is unbalanced.
+          amount: usd(amount - 1n),
           eventType: 'subscription_charge',
         },
       ],
