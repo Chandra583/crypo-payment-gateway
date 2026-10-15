@@ -1,11 +1,18 @@
 /**
  * @gateway/config
  *
- * Typed env/config schemas per service; chain catalog loaders. Filled in P1.T8.
- *
- * P1.T1.S2 creates this package as a buildable shell ONLY. It deliberately
- * exports no domain vocabulary, types or logic: inventing any here would
- * pre-empt the task that owns it, and §72 makes packages/shared "ONE source
- * for vocabulary" that consumers import rather than re-declare.
+ * Typed env/config schemas per service, and the reviewed chain/asset catalog
+ * (P1.T8.S1) that migration 007 loads. Vocabulary stays in @gateway/shared;
+ * this package only holds the reviewed reference data and its rules.
  */
 export const PACKAGE_NAME = '@gateway/config';
+
+export {
+  CATALOG_ASSETS,
+  CATALOG_CHAINS,
+  CATALOG_POLICY,
+  catalogProblems,
+  type CatalogAsset,
+  type CatalogChain,
+  type CatalogPolicy,
+} from './catalog.js';
