@@ -1,6 +1,9 @@
 /**
  * Graph 19 node 5: the migrations apply, revert completely, and re-apply to
- * the identical catalog. Leaves the schema up for the other files.
+ * the identical catalog. Leaves the schema up for the other files. Runs in
+ * the gate's pristine step (vitest.pristine.config.mjs), before any test
+ * writes: 007's Down deletes the catalog rows, which ledger legs written by
+ * other tests would still reference (CI file order exposed it, 2026-10-15).
  */
 import { describe, expect, it } from 'vitest';
 import { DISPOSABLE_DATABASE_MARKER, migrate } from '../runner.js';

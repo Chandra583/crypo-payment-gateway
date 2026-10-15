@@ -8,8 +8,9 @@
 #   1. migrate up through the CLI (every file in backend/migrations/sql applies)
 #   2. migrate up again (nothing to apply: the ledger of applied files holds)
 #   3. migrate down all, then up (the Down sections are complete and in order)
-#   4. the catalog tables equal the reviewed catalog, whole (P1.T8.S1), before
-#      any test writes a row
+#   4. on the fresh schema, before any test writes a row: the lifecycle test
+#      (up → down all → up, identical catalog) and the catalog tables equal
+#      to the reviewed catalog, whole (P1.T8.S1)
 #   5. the DB suite (backend/migrations/src/**/*.dbtest.ts): catalog fingerprint
 #      across down/up, CHECKs, the app_rw privilege matrix, append-only ledger,
 #      balanced-group trigger incl. the temp-table shadow attack, partitions,
@@ -114,10 +115,10 @@ expect_count 'down all' "$MIGRATIONS" "$out"
 out="$(migrate up)" || fail 'migrate up after down failed'
 expect_count 'up after down' "$MIGRATIONS" "$out"
 
-echo '── migrations · 4/6 the catalog tables, whole, before any test writes'
+echo '── migrations · 4/6 lifecycle and catalog tables, before any test writes'
 # chains, assets and chain_policy equal @gateway/config's catalog, no row extra
 # (P1.T8: a later catalog change must ship as a new migration; 007 is frozen).
-pnpm --dir "$ROOT" --filter @gateway/migrations run test:db:pristine || fail 'catalog tables differ from the reviewed catalog'
+pnpm --dir "$ROOT" --filter @gateway/migrations run test:db:pristine || fail 'lifecycle or catalog tables failed on the fresh schema'
 
 echo '── migrations · 5/6 DB suite'
 pnpm --dir "$ROOT" --filter @gateway/migrations run test:db || fail 'DB suite failed'

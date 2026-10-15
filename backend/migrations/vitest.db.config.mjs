@@ -7,6 +7,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     include: ['src/**/*.dbtest.ts'],
+    // Run by the gate's pristine step instead, before any test writes a row:
+    // down-all cannot revert 007's catalog rows once ledger legs reference them.
+    exclude: ['src/db/lifecycle.dbtest.ts'],
     globalSetup: ['src/db/setup.ts'],
     fileParallelism: false,
     testTimeout: 60_000,
