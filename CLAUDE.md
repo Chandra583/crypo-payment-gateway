@@ -68,6 +68,8 @@ The **vendored design package (`docs/design/`) sits between RULES.md and the dom
 
 Graph usage policy, node contract, result states, and output standard: `docs/GRAPH_ENGINEERING.md` (+ `.claude/rules/graph.md`). Cost rule: multi-agent graphs only for the 03-graph §57 list — never for renames/typos. Role agents and hats: `docs/AGENT_ROLES.md`. Execution tracker: `PHASES.md` → `docs/IMPLEMENTATION_PLAN.md`.
 
+**Every task starts with a graph card and ends with the 11-field report** (template and rules: `docs/GRAPH_ENGINEERING.md` §11). The card names the lane, the graph and its spec file, the nodes and who runs each, and the human gates — before any work. A skipped verification node is reported, never dropped, and a task whose verification nodes did not run is not PASS.
+
 ## Uncertainty — never assume silently (02-bootstrap §40)
 
 Hit an un-pinned question? Search `docs/DECISION_LOG.md` (the live GD register, GD-01…GD-63) first — it is almost certainly there with an owner, default, and needed-by date. Follow a pinned default; otherwise stop and escalate to the owner. New ambiguity = new GD row (+ ADR if architectural). `UNVERIFIABLE` is never recorded as done (PHASES.md §0). Blockers to keep surfacing: GD-56 (blocks mainnet alpha), GD-01 (blocks GA), GD-05/GD-10 (block Q1 exit).
