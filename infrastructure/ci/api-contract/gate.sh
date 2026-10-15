@@ -41,7 +41,9 @@ docker info >/dev/null 2>&1 || fail 'the docker daemon is not running'
 [ -f "$PKG/openapi.yaml" ] || fail 'packages/api-contract/openapi.yaml is missing'
 
 echo '── api-contract · 1/4 spectral lint'
-docker run --rm --platform linux/amd64 -v "$PKG:/work:ro" -w /work "$SPECTRAL_IMAGE" \
+# --network none: Spectral lints a local file with a local ruleset; nothing to
+# fetch, and no path out (A.0-2 point 4, 2026-10-15; verified offline both ways).
+docker run --rm --network none --platform linux/amd64 -v "$PKG:/work:ro" -w /work "$SPECTRAL_IMAGE" \
   lint --ruleset .spectral.yaml --fail-severity warn --format text openapi.yaml ||
   fail 'spectral found problems in openapi.yaml'
 
@@ -59,7 +61,8 @@ if git -C "$ROOT" cat-file -e "$BASE_REF:packages/api-contract/openapi.yaml" 2>/
   # /v1 is additive-only. oasdiff rates some removals INFO (an optional response
   # property, an optional response header, an operationId); severity.txt raises
   # them to ERR so they fail too. Additive changes still pass.
-  docker run --rm --platform linux/amd64 -v "$WORK:/specs:ro" "$OASDIFF_IMAGE" \
+  # --network none: oasdiff compares two local files (A.0-2 point 4, 2026-10-15).
+  docker run --rm --network none --platform linux/amd64 -v "$WORK:/specs:ro" "$OASDIFF_IMAGE" \
     breaking /specs/base.yaml /specs/head.yaml --fail-on ERR --severity-levels /specs/severity.txt ||
     fail "breaking change in /v1 against $BASE_REF (additive-only, RULES.md §5.1)"
 else
