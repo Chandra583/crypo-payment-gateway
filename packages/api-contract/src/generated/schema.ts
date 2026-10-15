@@ -1160,18 +1160,6 @@ export interface components {
             has_more: boolean;
             next_cursor: string | null;
         };
-        Rate: {
-            asset: components["schemas"]["Asset"];
-            chain: components["schemas"]["Chain"];
-            /** @description Non-binding, fiat units per one whole crypto unit. */
-            rate: string;
-            as_of: components["schemas"]["Timestamp"];
-        };
-        RateList: {
-            /** @constant */
-            object: "list";
-            data: components["schemas"]["Rate"][];
-        };
         Balance: {
             /** @constant */
             object: "balance";

@@ -3143,31 +3143,6 @@ components:
           type: [string, 'null']
 
     # ── rates and balances ──────────────────────────────────────────────────
-    Rate:
-      type: object
-      required: [asset, chain, rate, as_of]
-      properties:
-        asset:
-          $ref: '#/components/schemas/Asset'
-        chain:
-          $ref: '#/components/schemas/Chain'
-        rate:
-          type: string
-          description: Non-binding, fiat units per one whole crypto unit.
-          pattern: '^[0-9]+(\.[0-9]+)?$'
-        as_of:
-          $ref: '#/components/schemas/Timestamp'
-    RateList:
-      type: object
-      required: [object, data]
-      properties:
-        object:
-          type: string
-          const: list
-        data:
-          type: array
-          items:
-            $ref: '#/components/schemas/Rate'
     Balance:
       type: object
       required: [object, livemode, fee_ledger, usage_today, as_of]
