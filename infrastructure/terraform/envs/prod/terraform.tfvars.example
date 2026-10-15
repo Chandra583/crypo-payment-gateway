@@ -11,8 +11,15 @@ azs    = ["REPLACE_ME-a", "REPLACE_ME-b"]
 
 placeholder_image = "REPLACE_ME"
 
-alb_certificate_arn              = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
-cloudfront_certificate_arn       = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+# REPLACE_ME: an ACM certificate in var.region (the ALB is regional; the
+# us-east-1 here is only a shape-valid placeholder).
+alb_certificate_arn = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+
+# REPLACE_ME: an ACM certificate in us-east-1 (CloudFront requires that region).
+cloudfront_certificate_arn = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+
+# REPLACE_ME: the id of the AWS-managed prefix list
+# com.amazonaws.global.cloudfront.origin-facing, looked up in var.region.
 cloudfront_origin_prefix_list_id = "pl-00000000"
 
 hostnames = {

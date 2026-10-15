@@ -2,6 +2,8 @@
 # Gate 6: IaC scan (05-lld §2.4 gate 6). The same script runs in CI
 # (.github/workflows/ci.yml, job iac-scan) and on a laptop with Docker.
 #
+#   0. source scan (check.mjs --source): override files, provisioners,
+#      removed/action blocks, data "external": what a plan never shows
 #   1. terraform fmt -check over infrastructure/terraform
 #   2. for dev, sandbox and prod: init (lockfile read-only), validate, plan,
 #      show -json. Credential-free: a local-backend + skip-credentials provider
@@ -37,14 +39,25 @@ command -v node >/dev/null || fail 'node is required'
 docker info >/dev/null 2>&1 || fail 'the docker daemon is not running'
 mkdir -p "$OUT"
 
+echo '── gate 6 · 0/4 source scan (what a plan cannot show)'
+node "$ROOT/infrastructure/ci/iac-policy/check.mjs" --source "$TF_SRC" ||
+  fail 'the Terraform source holds something a plan cannot show'
+
 echo '── gate 6 · 1/4 terraform fmt -check'
 docker run --rm -v "$TF_SRC:/src:ro" -w /src "$TERRAFORM_IMAGE" fmt -check -recursive -diff ||
   fail 'terraform fmt -check found unformatted files'
 
-# Scratch copy: never touch the checkout, never pick up a local terraform.tfvars
-# (real values), state or provider cache.
+# Scratch copy: never touch the checkout, never pick up a local variables file
+# (real values), override file, state or provider cache. Terraform auto-loads
+# terraform.tfvars(.json), *.auto.tfvars(.json) and merges override.tf /
+# *_override.tf(.json), so a local one would make the plan differ from what is
+# committed.
 cp -R "$TF_SRC" "$WORK/terraform"
-find "$WORK/terraform" \( -name '.terraform' -o -name 'terraform.tfvars' -o -name '*.tfstate*' \) \
+find "$WORK/terraform" \( -name '.terraform' -o -name '*.tfstate*' \
+  -o -name 'terraform.tfvars' -o -name 'terraform.tfvars.json' \
+  -o -name '*.auto.tfvars' -o -name '*.auto.tfvars.json' \
+  -o -name 'override.tf' -o -name 'override.tf.json' \
+  -o -name '*_override.tf' -o -name '*_override.tf.json' \) \
   -prune -exec rm -rf {} +
 mkdir -p "$WORK/plugin-cache" "$WORK/home" "$WORK/trivy-cache"
 
@@ -58,6 +71,7 @@ tf() {
     -e HOME=/work/home \
     -e TF_IN_AUTOMATION=1 \
     -e TF_INPUT=0 \
+    -e CHECKPOINT_DISABLE=1 \
     -e TF_PLUGIN_CACHE_DIR=/work/plugin-cache \
     -e AWS_ACCESS_KEY_ID=plan \
     -e AWS_SECRET_ACCESS_KEY=only \
@@ -97,7 +111,10 @@ done
 echo '── gate 6 · 3/4 trivy config (HIGH, CRITICAL)'
 for env in "${ENVS[@]}"; do
   rm -f "$WORK/terraform/envs/$env/gate6_override.tf"
+  # No network: the scan uses the checks built into the pinned image, and
+  # sends nothing to Aqua (the A.0-2 record: "Network: none at scan time").
   docker run --rm \
+    --network none \
     -u "$(id -u):$(id -g)" \
     -e HOME=/cache \
     -v "$WORK/terraform:/src:ro" \
@@ -105,6 +122,8 @@ for env in "${ENVS[@]}"; do
     "$TRIVY_IMAGE" config \
     --cache-dir /cache \
     --skip-check-update \
+    --disable-telemetry \
+    --skip-version-check \
     --severity HIGH,CRITICAL \
     --exit-code 1 \
     --tf-vars "/src/envs/$env/terraform.tfvars.example" \
