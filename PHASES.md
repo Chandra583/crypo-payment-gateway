@@ -115,7 +115,7 @@ Author: P1 (Implementation Planner, Release Engineer hat), 2026-10-07. Status: *
 
 **Evidence expected (03 §55).** CI run links (L1 + six gates), node-pg-migrate output, posting-rule test output vs the trigger, golden-vector fixture results, Terraform plan for the signer subnet.
 
-**Exit gate.** All above green; GD-58 (signer fee-cap semantics — absolute `chain_policy` value vs `fee_cap_ratio_bps`) resolved or explicitly defaulted before P2.T1 implements the guard. No human gate.
+**Exit gate.** All above green; GD-58 (signer fee-cap semantics — absolute `chain_policy` value vs `fee_cap_ratio_bps`) resolved or explicitly defaulted before P2.T1 implements the guard. No human gate. *(2026-10-15: GD-58 RULED — absolute caps in the signer's own reviewed config. Exit audit: `docs/PHASE1_EXIT_AUDIT.md`, AWAITING_HUMAN; new blocker GD-84, required status checks unavailable on this repo's GitHub plan.)*
 
 **Rollback/notes.** Everything here is pre-money; rollback = revert PRs. Migrations are forward-only in shared envs from the moment sandbox exists (04-lld §7.4).
 
