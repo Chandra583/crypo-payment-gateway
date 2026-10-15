@@ -3,18 +3,30 @@
  * public API is the R1–R9 functions in rules.ts, each of which runs inside
  * `withPosting`:
  *
- * - one posting at a time per connection (a second concurrent call on the
- *   same client is refused: savepoints and advisory locks are per session);
+ * - one posting at a time per database session: a check-and-set of a
+ *   transaction-local setting refuses a second posting started while one is
+ *   in flight, whatever JS object it arrives through (savepoints are per
+ *   session, so two in flight would roll back each other's work);
  * - inside the caller's transaction (a savepoint, refused in autocommit), at
  *   READ COMMITTED or SERIALIZABLE (the balance-bounded rules read a derived
- *   balance after a lock; REPEATABLE READ would read a stale snapshot);
+ *   balance after a lock; REPEATABLE READ would read a stale snapshot, and
+ *   under SERIALIZABLE Postgres aborts a stale reader with 40001);
  * - all or nothing: any failure rolls back to the savepoint, so account rows,
- *   locks' effects and partial inserts never survive a refusal, and the
+ *   partial inserts and their effects never survive a refusal, and the
  *   caller's transaction stays usable.
  *
+ * Locking: every rule that touches a merchant's balance-bounded accounts
+ * (`ar.*`, `liab.credits:*`) first takes that merchant's one ledger lock
+ * (`lockMerchantLedgers`), before minting or reading anything. So any two
+ * postings for one merchant serialise in a single order, inside one rule or
+ * across several in one transaction. A transaction that posts for several
+ * merchants must post them in merchant-id order, or it can deadlock with one
+ * that does not (Postgres then aborts one with 40P01; no money effect, retry).
+ *
  * `postGroup` validates a group in memory (positive bigint amounts, unit
- * matched, balanced per unit), locks the balance-bounded accounts in code
- * order, then writes all legs with ONE parameterised INSERT: every leg new →
+ * matched, balanced per unit), re-takes the merchant locks of its bounded
+ * accounts (a no-op when the rule already holds them), then writes all legs
+ * with ONE parameterised INSERT: every leg new →
  * `posted`; every leg present → a replay, checked leg by leg (`already_posted`);
  * a mix → `partial_replay`. The §3.4 trigger re-checks balance at COMMIT and
  * migration 005 re-checks each leg's form.
@@ -56,14 +68,20 @@ export type PostResult =
 const BIGINT_MAX = 9_223_372_036_854_775_807n;
 const NUMERIC_78_LIMIT = 10n ** 78n;
 const ISOLATION_LEVELS = new Set(['read committed', 'serializable']);
-const busy = new WeakSet<Queryable>();
 
 /** Runs one rule as an all-or-nothing step of the caller's transaction (see the module comment). */
 export async function withPosting<T>(tx: Queryable, fn: () => Promise<T>): Promise<T> {
-  if (busy.has(tx)) {
-    throw new LedgerError('invalid_input', 'one posting at a time per connection');
+  // One statement checks and sets the session's posting flag, so two calls
+  // racing on one session cannot both pass. Set before the savepoint, a
+  // rollback to it leaves the flag alone; the finally block clears it. In
+  // autocommit the flag dies with its own statement and the savepoint refuses.
+  const claimed = await tx.query(
+    `SELECT set_config('gateway.ledger_posting', 'on', true) AS flag
+      WHERE coalesce(current_setting('gateway.ledger_posting', true), '') <> 'on'`,
+  );
+  if (claimed.rows.length !== 1) {
+    throw new LedgerError('invalid_input', 'one posting at a time per database session');
   }
-  busy.add(tx);
   try {
     try {
       await tx.query('SAVEPOINT gateway_ledger_post');
@@ -98,19 +116,34 @@ export async function withPosting<T>(tx: Queryable, fn: () => Promise<T>): Promi
       throw error;
     }
   } finally {
-    busy.delete(tx);
+    try {
+      await tx.query(`SELECT set_config('gateway.ledger_posting', '', true)`);
+    } catch {
+      // The connection itself failed; the flag ends with its transaction.
+    }
   }
 }
 
 /**
- * Takes transaction advisory locks on the balance-bounded accounts among
- * `codes`, in code order (one global order, so no lock cycle between rules).
- * `app_rw` has no UPDATE on `ledger_accounts`, so a row lock is unavailable.
+ * Takes each merchant's ledger lock (a transaction advisory lock), in
+ * merchant-id order. One lock per merchant covers all of its balance-bounded
+ * accounts, so there is no order among them to get wrong. `app_rw` has no
+ * UPDATE on `ledger_accounts`, so a row lock is unavailable.
  */
-export async function lockBalanceBounded(tx: Queryable, codes: readonly string[]): Promise<void> {
-  for (const code of [...new Set(codes.filter(isBalanceBounded))].sort()) {
-    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [code]);
+export async function lockMerchantLedgers(
+  tx: Queryable,
+  merchantIds: readonly string[],
+): Promise<void> {
+  for (const id of [...new Set(merchantIds)].sort()) {
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+      `gateway.ledger:${id}`,
+    ]);
   }
+}
+
+/** The merchants owning the balance-bounded accounts among `codes`. */
+export function boundedMerchants(codes: readonly string[]): string[] {
+  return codes.filter(isBalanceBounded).map((code) => code.slice(code.indexOf(':') + 1));
 }
 
 const unitOf = (a: Amount): string => (a.unit === 'usd' ? 'USD' : a.assetId);
@@ -201,10 +234,7 @@ async function validate(tx: Queryable, group: Group): Promise<void> {
 /** Writes one balanced group. Must run inside `withPosting`. */
 export async function postGroup(tx: Queryable, group: Group): Promise<PostResult> {
   await validate(tx, group);
-  await lockBalanceBounded(
-    tx,
-    group.legs.map((l) => l.account.code),
-  );
+  await lockMerchantLedgers(tx, boundedMerchants(group.legs.map((l) => l.account.code)));
   const txnGroupId = newUlid();
   const ids = group.legs.map(() => `led_${newUlid()}`);
   const column = <T>(pick: (leg: Leg) => T): T[] => group.legs.map(pick);

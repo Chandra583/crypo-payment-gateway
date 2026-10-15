@@ -127,6 +127,12 @@ describe('chart of accounts (04-lld §3.2)', () => {
       `gas_wallet:${mer}`,
       `cash.stripe:${mer}`,
       '',
+      'constructor',
+      'toString',
+      'valueOf',
+      '__proto__',
+      `constructor:${mer}`,
+      `hasOwnProperty:${mer}`,
     ]) {
       expect(chartSpecForCode(code), code).toBeUndefined();
     }
@@ -176,6 +182,21 @@ describe('gas_cost DTO (02-lld §7.3, frozen)', () => {
     });
   });
   it.each([
+    '2024-02-29T00:00:00Z',
+    '2026-10-01T23:59:59.123456789Z',
+    '2026-10-01T05:30:00+05:30',
+    '2026-10-01T00:00:00-14:00',
+  ])('accepts quoted_at %s', (quotedAt) => {
+    const dto = validDto();
+    dto['usd_quote'] = {
+      price_minor_units: '61023',
+      currency: 'USD',
+      source: 'pricing',
+      quoted_at: quotedAt,
+    };
+    expect(parseGasCostDto(dto).usd_quote.quoted_at).toBe(quotedAt);
+  });
+  it.each([
     ['a wrong version', { v: 2 }],
     ['a wrong kind', { kind: 'gas.refund' }],
     ['invoice-time pricing', { cost_basis: 'invoice' }],
@@ -217,6 +238,11 @@ describe('gas_cost DTO (02-lld §7.3, frozen)', () => {
       '2026-10-01T00:00:00',
       '1999-01-01T00:00:00Z',
       '9999-12-31T00:00:00Z',
+      '2026-02-31T00:00:00Z',
+      '2026-10-01T24:00:00Z',
+      '2026-10-01T23:59:60Z',
+      '2026-10-01T00:00:00+23:59',
+      '2026-10-01T00:00:00+05:60',
     ].map((quotedAt) => [
       `quoted_at ${quotedAt}`,
       {
@@ -237,6 +263,15 @@ describe('gas_cost DTO (02-lld §7.3, frozen)', () => {
         ],
       },
     ],
+    [
+      'a txid repeated in another letter case',
+      {
+        legs: [
+          { purpose: 'gas_topup', txid: '0xABC', native_base_units: '300000000000000' },
+          { purpose: 'collect', txid: '0xabc', native_base_units: '10000000000000' },
+        ],
+      },
+    ],
   ] as [string, Record<string, unknown>][])('rejects %s', (_name, patch) => {
     expect(() => parseGasCostDto({ ...validDto(), ...patch })).toThrow(LedgerError);
   });
@@ -249,10 +284,21 @@ function fakeTx(
   savepoint: 'ok' | 'no transaction' = 'ok',
 ): Queryable & { sql: string[] } {
   const sql: string[] = [];
+  // The session's gateway.ledger_posting flag, as Postgres would hold it.
+  const session = { posting: false };
   return {
     sql,
     query(text: string) {
       sql.push(text);
+      if (text.includes("set_config('gateway.ledger_posting', 'on', true)")) {
+        if (session.posting) return Promise.resolve({ rows: [], rowCount: 0 });
+        session.posting = true;
+        return Promise.resolve({ rows: [{ flag: 'on' }], rowCount: 1 });
+      }
+      if (text.includes("set_config('gateway.ledger_posting', '', true)")) {
+        session.posting = false;
+        return Promise.resolve({ rows: [{ flag: '' }], rowCount: 1 });
+      }
       if (text.startsWith('SAVEPOINT') && savepoint === 'no transaction') {
         return Promise.reject(
           Object.assign(new Error('SAVEPOINT can only be used in transaction blocks'), {
@@ -402,11 +448,13 @@ describe('postGroup refuses before touching the database', () => {
 
 describe('withPosting: one all-or-nothing step of the caller transaction', () => {
   const ok = () => Promise.resolve('ran');
-  it('runs inside a savepoint and releases it', async () => {
+  const clear = "SELECT set_config('gateway.ledger_posting', '', true)";
+  it('claims the session, runs inside a savepoint, releases it, clears the claim', async () => {
     const tx = fakeTx('bsc');
     await expect(withPosting(tx, ok)).resolves.toBe('ran');
-    expect(tx.sql[0]).toBe('SAVEPOINT gateway_ledger_post');
-    expect(tx.sql.at(-1)).toBe('RELEASE SAVEPOINT gateway_ledger_post');
+    expect(tx.sql[0]).toContain("set_config('gateway.ledger_posting', 'on', true)");
+    expect(tx.sql[1]).toBe('SAVEPOINT gateway_ledger_post');
+    expect(tx.sql.slice(-2)).toEqual(['RELEASE SAVEPOINT gateway_ledger_post', clear]);
   });
   it('refuses autocommit (no transaction to join)', async () => {
     await expect(
@@ -435,13 +483,31 @@ describe('withPosting: one all-or-nothing step of the caller transaction', () =>
     await expect(first).resolves.toBe('first');
     await expect(withPosting(tx, ok)).resolves.toBe('ran');
   });
+  it('the guard is the session, not the JS object: two wrappers of one connection', async () => {
+    const tx = fakeTx('bsc');
+    const wrap = (): Queryable => ({
+      query: (text: string, values?: unknown[]) => tx.query(text, values),
+    });
+    let release: () => void = () => undefined;
+    const first = withPosting(
+      wrap(),
+      () => new Promise<string>((resolve) => (release = () => resolve('first'))),
+    );
+    await expect(withPosting(wrap(), ok)).rejects.toMatchObject({ code: 'invalid_input' });
+    release();
+    await expect(first).resolves.toBe('first');
+    // The refused call touched nothing: no savepoint of its own, no rollback.
+    expect(tx.sql.filter((q) => q.startsWith('SAVEPOINT'))).toHaveLength(1);
+    expect(tx.sql.filter((q) => q.startsWith('ROLLBACK'))).toEqual([]);
+  });
   it('a failure rolls back to the savepoint and rethrows the original error', async () => {
     const tx = fakeTx('bsc');
     const boom = new LedgerError('unbalanced', 'x');
     await expect(withPosting(tx, () => Promise.reject(boom))).rejects.toBe(boom);
-    expect(tx.sql.slice(-2)).toEqual([
+    expect(tx.sql.slice(-3)).toEqual([
       'ROLLBACK TO SAVEPOINT gateway_ledger_post',
       'RELEASE SAVEPOINT gateway_ledger_post',
+      clear,
     ]);
   });
 });

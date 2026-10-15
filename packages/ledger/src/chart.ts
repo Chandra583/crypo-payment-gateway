@@ -94,7 +94,8 @@ export function chartSpecForCode(code: string): AccountSpec | undefined {
         'exp.writeoff': chart.expWriteoff,
         'adj.clearing': chart.adjClearing,
       };
-      return platform[name]?.();
+      // Own properties only: `constructor` or `toString` is not a chart row.
+      return Object.hasOwn(platform, name) ? platform[name]?.() : undefined;
     }
     const scoped: Record<string, (id: string) => AccountSpec> = {
       'ar.fees': chart.arFees,
@@ -105,7 +106,7 @@ export function chartSpecForCode(code: string): AccountSpec | undefined {
       'exp.gas': chart.expGas,
       'adj.clearing': chart.adjClearingCrypto,
     };
-    return scoped[name]?.(suffix);
+    return Object.hasOwn(scoped, name) ? scoped[name]?.(suffix) : undefined;
   } catch {
     return undefined;
   }

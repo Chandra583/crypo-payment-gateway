@@ -821,6 +821,34 @@ describe('refusals: replays, bindings and the database backstops', () => {
     expect(await legsOf(groupOf(ra))).toHaveLength(2);
   });
 
+  it('two wrapper objects around one connection are one session: the second is refused, the first survives', async () => {
+    // Round-2 refuter: a guard keyed on the JS object let this lose R1 silently.
+    const wrap = (): typeof app => ({ query: app.query.bind(app) }) as unknown as typeof app;
+    const mer = await makeMerchant(owner);
+    const sub = newId('subscriptions');
+    await app.query('BEGIN');
+    const [first, second] = await Promise.all([
+      postSubscriptionCharge(wrap(), {
+        merchantId: mer.merchant,
+        subscriptionId: sub,
+        period: 'w1',
+        amountMinor: 9n,
+      }),
+      refusal(
+        postCreditConsumed(wrap(), {
+          merchantId: mer.merchant,
+          feeInvoiceId: newId('fee_invoices'),
+          feesMinor: 10n ** 9n,
+          gasMinor: 0n,
+        }),
+      ),
+    ]);
+    await app.query('COMMIT');
+    expect(first.status).toBe('posted');
+    expect(second).toBe('invalid_input');
+    expect(await legsOf(groupOf(first))).toHaveLength(2);
+  });
+
   it('an unbalanced group written around the library dies at COMMIT', async () => {
     const acct = await owner.query<{ id: string }>(
       'SELECT id FROM ledger_accounts WHERE code = $1',
@@ -1028,6 +1056,71 @@ describe('refusals: replays, bindings and the database backstops', () => {
     ).toBe('replay_mismatch');
   });
 
+  it("R7: reusing one merchant's audit row for another merchant's write-off is refused", async () => {
+    const a = await makeMerchant(owner);
+    const b = await makeMerchant(owner);
+    for (const mer of [a, b]) {
+      await inTx(app, () =>
+        postSubscriptionCharge(app, {
+          merchantId: mer.merchant,
+          subscriptionId: newId('subscriptions'),
+          period: 'r7',
+          amountMinor: 70n,
+        }),
+      );
+    }
+    const audit = newId('audit_log');
+    await inTx(app, () =>
+      postReceivableWrittenOff(app, {
+        merchantId: a.merchant,
+        receivable: 'fees',
+        auditLogId: audit,
+      }),
+    );
+    expect(
+      await inTx(app, () =>
+        refusal(
+          postReceivableWrittenOff(app, {
+            merchantId: b.merchant,
+            receivable: 'fees',
+            auditLogId: audit,
+          }),
+        ),
+      ),
+    ).toBe('invalid_input');
+    expect(await inTx(app, () => debitBalance(app, chart.arFees(b.merchant)))).toBe(70n);
+  });
+
+  it('R8: cash.stablecoin takes only stablecoins, gas_wallet only the native coin', async () => {
+    const tries: [Parameters<typeof postAdjustment>[1]['target'], string][] = [
+      [{ account: 'cashStablecoin', chainId: BSC }, BNB],
+      [{ account: 'gasWallet', chainId: BSC }, USDC_BSC],
+      [{ account: 'expGas', chainId: BSC }, USDC_BSC],
+    ];
+    for (const [target, assetId] of tries) {
+      expect(
+        await inTx(app, () =>
+          refusal(
+            postAdjustment(app, {
+              target,
+              amount: { unit: 'crypto', base: 5n, assetId },
+              auditLogId: newId('audit_log'),
+            }),
+          ),
+        ),
+        `${target.account} ${assetId}`,
+      ).toBe('invalid_input');
+    }
+    const ok = await inTx(app, () =>
+      postAdjustment(app, {
+        target: { account: 'cashStablecoin', chainId: BSC },
+        amount: { unit: 'crypto', base: 5n, assetId: USDC_BSC },
+        auditLogId: newId('audit_log'),
+      }),
+    );
+    expect(ok.status).toBe('posted');
+  });
+
   it('R9 cannot overdraw credits already consumed', async () => {
     const mer = await makeMerchant(owner);
     const topup = await inTx(app, () =>
@@ -1055,6 +1148,59 @@ describe('refusals: replays, bindings and the database backstops', () => {
 });
 
 describe('concurrency, with the interleaving forced', () => {
+  it('the settle order (R3 then R2) against R6b on one merchant: serialised, no deadlock', async () => {
+    // Round-2 refuter: per-posting lock order let these two deadlock (40P01).
+    const mer = await makeMerchant(owner);
+    await inTx(app, () =>
+      postCreditTopup(app, {
+        merchantId: mer.merchant,
+        creditLotId: newId('credits'),
+        amountMinor: 1000n,
+        via: 'stripe',
+      }),
+    );
+    const total = 5_000_000_000_000_000n;
+    const s1 = await sweptPayment(mer, BSC, total, 61_023n, 18);
+    const other = await connectAsApp();
+    try {
+      await app.query('BEGIN');
+      await other.query('BEGIN');
+      await postGasCost(
+        app,
+        gasDto({
+          merchant: mer.merchant,
+          payment: s1.payment,
+          sweep: s1.sweep,
+          chain: BSC,
+          total,
+          price: 61_023n,
+          code: 'BNB',
+        }),
+      );
+      const consume = postCreditConsumed(other, {
+        merchantId: mer.merchant,
+        feeInvoiceId: newId('fee_invoices'),
+        feesMinor: 10n,
+        gasMinor: 10n,
+      });
+      await waitUntilBlocked(await pidOf(other)); // on the merchant's ledger lock
+      const fee = await postOverageFee(app, {
+        merchantId: mer.merchant,
+        paymentId: s1.payment,
+        usdValueMinor: 1_000_000n,
+        dailyPosition: 2,
+        includedDailyCount: 1,
+        overageBp: 100,
+      });
+      await app.query('COMMIT');
+      expect(fee.status).toBe('posted');
+      expect((await consume).status).toBe('posted');
+      await other.query('COMMIT');
+    } finally {
+      await other.end();
+    }
+  });
+
   it('two sessions replaying one event: the second waits on the first, then sees it', async () => {
     const other = await connectAsApp();
     try {

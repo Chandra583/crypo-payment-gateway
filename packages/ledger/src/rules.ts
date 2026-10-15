@@ -21,7 +21,8 @@ import { LedgerError } from './errors.js';
 import { parseGasCostDto } from './gas-cost.js';
 import { basisPointsFloor, BASIS_POINTS_DENOMINATOR, mulDivFloor, scaleOf } from './money.js';
 import {
-  lockBalanceBounded,
+  boundedMerchants,
+  lockMerchantLedgers,
   postGroup,
   withPosting,
   type Amount,
@@ -30,6 +31,14 @@ import {
 } from './post.js';
 
 const NOTHING: PostResult = { status: 'nothing_to_post' };
+
+/**
+ * Takes the merchant's ledger lock before a rule mints or reads any of its
+ * accounts (post.ts module comment): one order for every posting of a merchant.
+ */
+async function lockMerchant(tx: Queryable, merchantId: string): Promise<void> {
+  await lockMerchantLedgers(tx, boundedMerchants([chart.arFees(merchantId).code]));
+}
 const usd = (minor: bigint): Amount => ({ unit: 'usd', minor });
 const crypto = (base: bigint, assetId: string): Amount => ({ unit: 'crypto', base, assetId });
 
@@ -82,6 +91,7 @@ export function postSubscriptionCharge(
       throw new LedgerError('invalid_input', 'period');
     const amount = nonNegative(input.amountMinor, 'amountMinor');
     if (amount === 0n) return NOTHING;
+    await lockMerchant(tx, input.merchantId);
     const ar = await resolveAccount(tx, chart.arFees(input.merchantId));
     const rev = await resolveAccount(tx, chart.revSubscription());
     return postGroup(tx, {
@@ -168,6 +178,7 @@ async function feeGroup(
   eventType: 'overage_fee_accrued' | 'value_cap_fee_accrued',
   fee: bigint,
 ): Promise<PostResult> {
+  await lockMerchant(tx, merchantId);
   const ar = await resolveAccount(tx, chart.arFees(merchantId));
   const rev = await resolveAccount(tx, chart.revFees());
   return postGroup(tx, {
@@ -252,6 +263,7 @@ export function postGasCost(tx: Queryable, payload: unknown): Promise<PostResult
       );
     }
     if (total === 0n) return NOTHING; // TRON delegation legs bill 0 at MVP (GD-19)
+    await lockMerchant(tx, dto.merchant_id);
     const legs: Leg[] = [
       {
         account: await resolveAccount(tx, chart.expGas(dto.chain)),
@@ -361,6 +373,7 @@ export function postFeeInvoicePaidStripe(
     const fees = nonNegative(input.feesMinor, 'feesMinor');
     const gas = nonNegative(input.gasMinor, 'gasMinor');
     if (fees + gas === 0n) return NOTHING;
+    await lockMerchant(tx, input.merchantId);
     return postGroup(tx, {
       sourceType: 'fee_invoice',
       sourceId: input.feeInvoiceId,
@@ -445,6 +458,7 @@ export function postFeeInvoicePaidStablecoin(
     const fees = nonNegative(input.feesMinor, 'feesMinor');
     const gas = nonNegative(input.gasMinor, 'gasMinor');
     if (fees + gas === 0n) throw new LedgerError('invalid_input', 'an invoice total of zero');
+    await lockMerchant(tx, input.merchantId);
     return postGroup(tx, {
       sourceType: 'fee_invoice',
       sourceId: input.feeInvoiceId,
@@ -483,6 +497,7 @@ export function postCreditTopup(
     requireId('credits', input.creditLotId, 'creditLotId');
     const amount = nonNegative(input.amountMinor, 'amountMinor');
     if (amount === 0n) return NOTHING;
+    await lockMerchant(tx, input.merchantId);
     const credit: Leg = {
       account: await resolveAccount(tx, chart.liabCredits(input.merchantId)),
       direction: 'credit',
@@ -535,11 +550,7 @@ export function postCreditConsumed(
     const gas = nonNegative(input.gasMinor, 'gasMinor');
     if (fees + gas === 0n) return NOTHING;
     const credits = chart.liabCredits(input.merchantId);
-    await lockBalanceBounded(tx, [
-      credits.code,
-      chart.arFees(input.merchantId).code,
-      chart.arGas(input.merchantId).code,
-    ]);
+    await lockMerchant(tx, input.merchantId);
     // A replay is this merchant's own consumption leg for this invoice; only a
     // first posting is bounded by the balance.
     const replay = await tx.query(
@@ -570,25 +581,34 @@ export function postCreditConsumed(
   });
 }
 
-/** The legs of an already-posted group for (event_type, source_id), if any. */
+/**
+ * The already-posted group for (event_type, source_id), if any, with the code
+ * of the account its credit leg names (so a caller can tell a retry from a
+ * reused source id).
+ */
 async function postedGroup(
   tx: Queryable,
   eventType: string,
   sourceId: string,
-): Promise<PostResult | undefined> {
+): Promise<{ result: PostResult; creditCode: string } | undefined> {
   const result = await tx.query(
-    `SELECT id, txn_group_id FROM ledger_entries
-      WHERE txn_group_id = (SELECT txn_group_id FROM ledger_entries
-                             WHERE event_type = $1 AND source_id = $2 AND reversal_of IS NULL LIMIT 1)
-      ORDER BY id`,
+    `SELECT e.id, e.txn_group_id, e.direction, a.code
+       FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.account_id
+      WHERE e.txn_group_id = (SELECT txn_group_id FROM ledger_entries
+                               WHERE event_type = $1 AND source_id = $2 AND reversal_of IS NULL LIMIT 1)
+      ORDER BY e.id`,
     [eventType, sourceId],
   );
   const first = result.rows[0];
   if (first === undefined) return undefined;
+  const credit = result.rows.find((r) => str(r, 'direction') === 'credit');
   return {
-    status: 'already_posted',
-    txnGroupId: str(first, 'txn_group_id'),
-    legIds: result.rows.map((r) => str(r, 'id')),
+    result: {
+      status: 'already_posted',
+      txnGroupId: str(first, 'txn_group_id'),
+      legIds: result.rows.map((r) => str(r, 'id')),
+    },
+    creditCode: credit === undefined ? '' : str(credit, 'code'),
   };
 }
 
@@ -611,9 +631,19 @@ export function postReceivableWrittenOff(
     const sourceId = `${input.auditLogId}:${input.receivable}`;
     const spec =
       input.receivable === 'fees' ? chart.arFees(input.merchantId) : chart.arGas(input.merchantId);
-    await lockBalanceBounded(tx, [spec.code]);
+    await lockMerchant(tx, input.merchantId);
     const posted = await postedGroup(tx, 'receivable_written_off', sourceId);
-    if (posted !== undefined) return posted;
+    if (posted !== undefined) {
+      // A retry of this write-off returns it; the same audit row used for
+      // another merchant's receivable is a caller error, never a silent no-op.
+      if (posted.creditCode !== spec.code) {
+        throw new LedgerError(
+          'invalid_input',
+          `audit ${input.auditLogId} already wrote off ${posted.creditCode}, not ${spec.code}`,
+        );
+      }
+      return posted.result;
+    }
     const outstanding = await debitBalance(tx, spec);
     if (outstanding <= 0n) return NOTHING;
     return postGroup(tx, {
@@ -656,6 +686,19 @@ export function postAdjustment(
       target.currencyMode === 'fiat_usd'
         ? chart.adjClearing()
         : chart.adjClearingCrypto(target.chainId ?? '');
+    if (input.amount.unit === 'crypto') {
+      // cash.stablecoin holds stablecoins; gas_wallet and exp.gas hold the native coin.
+      const asset = await assetInfo(tx, input.amount.assetId);
+      const fits =
+        input.target.account === 'cashStablecoin' ? asset.isStablecoin : asset.kind === 'native';
+      if (!fits) {
+        throw new LedgerError(
+          'invalid_input',
+          `asset ${input.amount.assetId} does not belong in ${target.code}`,
+        );
+      }
+    }
+    await lockMerchantLedgers(tx, boundedMerchants([target.code]));
     return postGroup(tx, {
       sourceType: 'audit_log',
       sourceId: `${input.auditLogId}:${target.code}`,
@@ -714,10 +757,7 @@ export function postReversal(
         reversalOf: str(row, 'id'),
       });
     }
-    await lockBalanceBounded(
-      tx,
-      legs.map((l) => l.account.code),
-    );
+    await lockMerchantLedgers(tx, boundedMerchants(legs.map((l) => l.account.code)));
     const reversed = await tx.query(
       `SELECT count(*)::text AS n FROM ledger_entries WHERE reversal_of = ANY($1)`,
       [legs.map((l) => l.reversalOf)],

@@ -49,7 +49,25 @@ export interface GasCostDto {
 }
 
 const RFC3339 =
-  /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$/;
+  /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,9})?(Z|[+-]([0-9]{2}):([0-9]{2}))$/;
+
+/** RFC 3339 §5.6 with real calendar values: no Feb 31, no 24:00, offsets within ±14:00. */
+function isRfc3339(text: string): boolean {
+  const m = RFC3339.exec(text);
+  if (m === null) return false;
+  const [y, mo, d, h, mi, sec] = [1, 2, 3, 4, 5, 6].map((i) => Number(m[i]));
+  if (h === undefined || mi === undefined || sec === undefined) return false;
+  if (h > 23 || mi > 59 || sec > 59) return false;
+  const date = new Date(Date.UTC(y ?? 0, (mo ?? 0) - 1, d ?? 0));
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() + 1 !== mo || date.getUTCDate() !== d)
+    return false;
+  if (m[8] !== 'Z') {
+    const oh = Number(m[9]);
+    const om = Number(m[10]);
+    if (om > 59 || oh * 60 + om > 14 * 60) return false;
+  }
+  return true;
+}
 const EARLIEST_QUOTE_MS = Date.UTC(2020, 0, 1);
 const LATEST_QUOTE_MS = Date.UTC(2100, 0, 1);
 
@@ -112,7 +130,7 @@ export function parseGasCostDto(input: unknown): GasCostDto {
   const quotedAt = text(quote, 'quoted_at');
   // RFC 3339 with an explicit offset, within a plausible range: "1" or
   // "9999-12-31" parse as dates but are not quote timestamps.
-  if (!RFC3339.test(quotedAt)) fail('usd_quote.quoted_at is not an RFC 3339 timestamp');
+  if (!isRfc3339(quotedAt)) fail('usd_quote.quoted_at is not an RFC 3339 timestamp');
   const quotedMs = Date.parse(quotedAt);
   if (Number.isNaN(quotedMs) || quotedMs < EARLIEST_QUOTE_MS || quotedMs > LATEST_QUOTE_MS) {
     fail('usd_quote.quoted_at is out of range');
@@ -121,7 +139,9 @@ export function parseGasCostDto(input: unknown): GasCostDto {
   // A zero price would post the spend without its re-bill and block any
   // corrected re-delivery for the sweep (the post-once key is taken).
   if (price === 0n) fail('usd_quote.price_minor_units must be positive');
-  if (new Set(legs.map((l) => l.txid)).size !== legs.length) fail('legs repeat a txid');
+  // Hex txids are case-insensitive: 0xABC and 0xabc are one transaction.
+  if (new Set(legs.map((l) => l.txid.toLowerCase())).size !== legs.length)
+    fail('legs repeat a txid');
   return {
     v: 1,
     event_id: eventId,
