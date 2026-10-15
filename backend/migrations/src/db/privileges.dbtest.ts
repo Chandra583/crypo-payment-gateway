@@ -4,7 +4,7 @@
  * migration bookkeeping, no way to switch the ledger's guards off.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { GRANT_CLASSES, MANIFEST_28 } from '../check/manifest.js';
+import { GRANT_CLASSES, MANIFEST } from '../check/manifest.js';
 import { asAppRwRolledBack, connect, sqlState, type Client } from './client.js';
 
 const PRIVILEGES = [
@@ -31,7 +31,7 @@ async function has(sql: string, args: readonly unknown[]): Promise<boolean> {
 }
 
 describe('app_rw privileges', () => {
-  it.each(Object.entries(MANIFEST_28))('%s: exactly its grant class', async (table, spec) => {
+  it.each(Object.entries(MANIFEST))('%s: exactly its grant class', async (table, spec) => {
     const granted: string[] = [];
     for (const privilege of PRIVILEGES) {
       // has_any_column_privilege also sees a column-level grant, which
@@ -60,9 +60,9 @@ describe('app_rw privileges', () => {
          FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
         WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal`,
     );
-    // 8 set_updated_at + ledger_entries_immutable, _no_truncate, ledger_balance_chk
-    // and (migration 005) ledger_entries_leg_matches_account.
-    expect(triggers.rows.length).toBe(12);
+    // 8 set_updated_at + ledger_entries_immutable, _no_truncate, ledger_balance_chk,
+    // (migration 005) ledger_entries_leg_matches_account and (006) chain_policy_set_updated_at.
+    expect(triggers.rows.length).toBe(13);
     expect(triggers.rows.filter((t) => t.enabled !== 'O')).toEqual([]);
     const functions = await c.query<{ name: string; config: string[] | null }>(
       `SELECT p.proname AS name, p.proconfig AS config FROM pg_proc p
