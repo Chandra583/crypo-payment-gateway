@@ -30,6 +30,9 @@ import {
   FUNCTIONS,
   GRANT_CLASSES,
   COMPOSITE_FOREIGN_KEYS,
+  DATA_FILES,
+  DATA_TABLES,
+  FROZEN_FILES,
   MANIFEST,
   MIGRATION_FILES,
   NON_MONEY_AMOUNT_COLUMNS,
@@ -139,6 +142,18 @@ const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
 const IDENT = '[a-z_][a-z0-9_]*';
 const PRIV = '(?:SELECT|INSERT|UPDATE|DELETE)';
 
+/** A literal: a quoted string, an integer, a boolean or NULL. Nothing that computes. */
+const LITERAL = `(?:'(?:[^']|'')*'|-?[0-9]+|true|false|NULL)`;
+const DATA_TABLE = `(?:${DATA_TABLES.join('|')})`;
+const LITERAL_ROW = `\\(${LITERAL}(?:, ${LITERAL})*\\)`;
+/** Reference-data rows: literal VALUES only, into DATA_TABLES only (P1.T8.S1). */
+const INSERT_SHAPE = new RegExp(
+  `^INSERT INTO ${DATA_TABLE} \\(${IDENT}(?:, ${IDENT})*\\) VALUES ${LITERAL_ROW}(?:, ${LITERAL_ROW})*$`,
+);
+const DELETE_SHAPE = new RegExp(
+  `^DELETE FROM ${DATA_TABLE} WHERE ${IDENT} IN \\(${LITERAL}(?:, ${LITERAL})*\\)$`,
+);
+
 /**
  * The closed set of statement shapes. Anything else — `ALTER TABLE … DISABLE
  * TRIGGER`, `ALTER COLUMN … TYPE`, role or column grants, lower-case or
@@ -175,6 +190,7 @@ const UP_SHAPES: readonly RegExp[] = [
   /^REVOKE EXECUTE ON FUNCTION ensure_monthly_partitions\(regclass, integer, timestamptz\) FROM PUBLIC$/,
   /^CREATE EXTENSION IF NOT EXISTS citext$/,
   new RegExp(`^SELECT ensure_monthly_partitions\\('${IDENT}'\\)$`),
+  INSERT_SHAPE,
 ];
 const DOWN_SHAPES: readonly RegExp[] = [
   new RegExp(`^DROP TABLE ${IDENT}$`),
@@ -184,6 +200,7 @@ const DOWN_SHAPES: readonly RegExp[] = [
   new RegExp(`^ALTER TABLE ${IDENT} DROP CONSTRAINT ${IDENT}$`),
   new RegExp(`^DROP TRIGGER ${IDENT} ON ${IDENT}$`),
   new RegExp(`^DROP INDEX ${IDENT}$`),
+  DELETE_SHAPE,
 ];
 
 /** Column types the schema uses. A new type (a float alias, an array of one) is a reviewed change. */
@@ -210,6 +227,17 @@ export function checkMigrations(sources: readonly MigrationSource[]): Violation[
       add('files', n, 'file name must be NNN_snake_case.sql');
   }
 
+  for (const source of sources) {
+    const frozen = FROZEN_FILES[source.file as keyof typeof FROZEN_FILES];
+    if (frozen === undefined) continue;
+    const got = createHash('sha256').update(source.content).digest('hex').slice(0, 16);
+    if (got !== frozen)
+      v.push({
+        rule: 'pinned',
+        file: source.file,
+        message: `a frozen file changed (pin ${frozen}, now ${got}): ship a new forward migration instead`,
+      });
+  }
   const parsed: ParsedMigration[] = [];
   for (const source of sources) {
     // sections -------------------------------------------------------------
@@ -550,14 +578,31 @@ function targetsOf(s: string): string[] {
   if (grant !== null) return (grant[1] as string).split(', ');
   if (/^(GRANT USAGE ON SCHEMA|REVOKE EXECUTE ON FUNCTION|REVOKE USAGE ON SCHEMA)\b/.test(s))
     return [];
+  const data = new RegExp(`^(?:INSERT INTO|DELETE FROM) (${IDENT})\\b`).exec(s);
+  if (data !== null) return [data[1] as string];
   const one = new RegExp(
     `^(?:CREATE (?:UNIQUE )?INDEX ${IDENT} ON|COMMENT ON COLUMN|CREATE (?:CONSTRAINT )?TRIGGER ${IDENT} [A-Z ]+? ON|DROP TRIGGER ${IDENT} ON|REVOKE [A-Z, ]+ ON|ALTER TABLE) (${IDENT})\\b`,
   ).exec(s);
   return one === null ? [] : [one[1] as string];
 }
 
+/** A quoted literal whose text is a number: Postgres would coerce or round it into a numeric column. */
+const NUMERIC_STRING = /'\s*[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?\s*'/;
+
 function checkShapes(p: ParsedMigration, add: Add): void {
   const f = p.file;
+  for (const s of [...p.up, ...p.down].map((x) => x.text)) {
+    if (/^(?:INSERT INTO|DELETE FROM) /.test(s)) {
+      if (!(DATA_FILES as readonly string[]).includes(f))
+        add(
+          'statement-shape',
+          f,
+          `data rows only in the generated catalog files: ${s.slice(0, 80)}`,
+        );
+      if (s.startsWith('INSERT INTO ') && NUMERIC_STRING.test(s))
+        add('statement-shape', f, `a number written as a quoted string: ${s.slice(0, 80)}`);
+    }
+  }
   const own = new Set([
     ...p.tables.map((t) => t.name),
     ...(ALTERS[f as keyof typeof ALTERS] ?? []),
@@ -827,6 +872,16 @@ function checkDown(p: ParsedMigration, add: Add): void {
     if (fn !== null && !downTexts.some((d) => d.startsWith(`DROP FUNCTION ${fn[1] as string}(`))) {
       add('down-symmetry', f, `function ${fn[1] as string} is never dropped`);
     }
+  }
+  // Rows a file inserts, its Down deletes (a data migration reverts like DDL).
+  for (const s of p.up.map((x) => x.text)) {
+    const ins = new RegExp(`^INSERT INTO (${IDENT}) `).exec(s);
+    if (ins !== null && !downTexts.some((d) => d.startsWith(`DELETE FROM ${ins[1] as string} `)))
+      add(
+        'down-symmetry',
+        f,
+        `the down section never deletes the rows inserted into ${ins[1] as string}`,
+      );
   }
   // A Down drop by name (index, trigger, constraint, function, schema usage,
   // extension) undoes something this file's Up created, never an object of an

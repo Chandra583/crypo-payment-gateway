@@ -99,6 +99,9 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
     devDependencies:
+      '@gateway/config':
+        specifier: workspace:*
+        version: link:../../packages/config
       '@gateway/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -316,7 +319,11 @@ importers:
 
   packages/chain-adapter: {}
 
-  packages/config: {}
+  packages/config:
+    dependencies:
+      '@gateway/shared':
+        specifier: workspace:*
+        version: link:../shared
 
   packages/ledger:
     dependencies:

@@ -9,13 +9,16 @@
     "lint": "eslint src",
     "test": "vitest run",
     "test:db": "vitest run --config vitest.db.config.mjs",
-    "migrate": "node dist/cli.js"
+    "test:db:pristine": "vitest run --config vitest.pristine.config.mjs",
+    "migrate": "node dist/cli.js",
+    "gen:catalog": "WRITE_CATALOG=1 vitest run src/check/catalog.spec.ts"
   },
   "dependencies": {
     "node-pg-migrate": "9.0.0",
     "pg": "8.23.1"
   },
   "devDependencies": {
+    "@gateway/config": "workspace:*",
     "@gateway/shared": "workspace:*",
     "@types/pg": "8.23.1"
   }

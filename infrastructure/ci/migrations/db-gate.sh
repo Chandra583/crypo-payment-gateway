@@ -8,11 +8,14 @@
 #   1. migrate up through the CLI (every file in backend/migrations/sql applies)
 #   2. migrate up again (nothing to apply: the ledger of applied files holds)
 #   3. migrate down all, then up (the Down sections are complete and in order)
-#   4. the DB suite (backend/migrations/src/**/*.dbtest.ts): catalog fingerprint
+#   4. on the fresh schema, before any test writes a row: the lifecycle test
+#      (up → down all → up, identical catalog) and the catalog tables equal
+#      to the reviewed catalog, whole (P1.T8.S1)
+#   5. the DB suite (backend/migrations/src/**/*.dbtest.ts): catalog fingerprint
 #      across down/up, CHECKs, the app_rw privilege matrix, append-only ledger,
 #      balanced-group trigger incl. the temp-table shadow attack, partitions,
 #      outbox, idempotency storage
-#   5. the ledger DB suite (packages/ledger, P1.T6.S2), as app_rw: every rule's
+#   6. the ledger DB suite (packages/ledger, P1.T6.S2), as app_rw: every rule's
 #      exact §3.3 legs (seeded property tests; LEDGER_PROPERTY_SEED replays a
 #      run), replay no-op, refusals leave nothing, unbalanced dies at COMMIT,
 #      R3 bound to the recorded sweep, forced-interleaving races, derived
@@ -53,7 +56,7 @@ umask 077
 PASSWORD="$(node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex'))")"
 printf 'POSTGRES_USER=gateway\nPOSTGRES_DB=gateway\nPOSTGRES_PASSWORD=%s\n' "$PASSWORD" >"$WORK/pg.env"
 
-echo '── migrations · 0/5 throwaway postgres (loopback, random port)'
+echo '── migrations · 0/6 throwaway postgres (loopback, random port)'
 docker run -d --name "$CONTAINER" --env-file "$WORK/pg.env" -p 127.0.0.1::5432 "$PG_IMAGE" >/dev/null ||
   fail 'could not start postgres'
 # The image's init phase runs a socket-only server, so readiness is probed over
@@ -96,26 +99,31 @@ expect_count() { # <label> <expected> <cli output>
   [ "$got" = "$2" ] || fail "$1: expected $2 migration(s), got '${got:-none}'"
 }
 
-echo '── migrations · 1/5 up'
+echo '── migrations · 1/6 up'
 out="$(migrate up)" || fail 'migrate up failed'
 printf '%s\n' "$out"
 expect_count 'first up' "$MIGRATIONS" "$out"
 
-echo '── migrations · 2/5 up again is a no-op'
+echo '── migrations · 2/6 up again is a no-op'
 out="$(migrate up)" || fail 'second migrate up failed'
 expect_count 'second up' 0 "$out"
 
-echo '── migrations · 3/5 down all, then up'
+echo '── migrations · 3/6 down all, then up'
 out="$(MIGRATIONS_ALLOW_DOWN=1 migrate down all)" || fail 'migrate down all failed'
 printf '%s\n' "$out"
 expect_count 'down all' "$MIGRATIONS" "$out"
 out="$(migrate up)" || fail 'migrate up after down failed'
 expect_count 'up after down' "$MIGRATIONS" "$out"
 
-echo '── migrations · 4/5 DB suite'
+echo '── migrations · 4/6 lifecycle and catalog tables, before any test writes'
+# chains, assets and chain_policy equal @gateway/config's catalog, no row extra
+# (P1.T8: a later catalog change must ship as a new migration; 007 is frozen).
+pnpm --dir "$ROOT" --filter @gateway/migrations run test:db:pristine || fail 'lifecycle or catalog tables failed on the fresh schema'
+
+echo '── migrations · 5/6 DB suite'
 pnpm --dir "$ROOT" --filter @gateway/migrations run test:db || fail 'DB suite failed'
 
-echo '── migrations · 5/5 ledger DB suite (posting rules R1–R9)'
+echo '── migrations · 6/6 ledger DB suite (posting rules R1–R9)'
 # The property seed is chosen here and logged, so any run (green or red) can be
 # replayed exactly with LEDGER_PROPERTY_SEED=<seed>.
 LEDGER_PROPERTY_SEED="${LEDGER_PROPERTY_SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')}"

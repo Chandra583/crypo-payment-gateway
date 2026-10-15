@@ -81,6 +81,7 @@ export const MIGRATION_FILES = [
   '004_events_outbox.sql',
   '005_ledger_hardening.sql',
   '006_chain_policy.sql',
+  '007_chain_catalog.sql',
 ] as const;
 
 export type MigrationFile = (typeof MIGRATION_FILES)[number];
@@ -94,6 +95,32 @@ export const ALTERS: Readonly<Partial<Record<MigrationFile, readonly string[]>>>
   '005_ledger_hardening.sql': ['ledger_entries'],
   // The composite key target for chain_policy's asset-on-chain foreign key (GD-81).
   '006_chain_policy.sql': ['assets'],
+  // The reviewed catalog's rows (P1.T8.S1, GD-10): data only, generated from @gateway/config.
+  '007_chain_catalog.sql': ['chains', 'assets', 'chain_policy'],
+};
+
+/**
+ * Tables a migration may write rows into (INSERT of literal VALUES; its Down
+ * DELETEs them). Only reference data the catalog owns; money tables never.
+ */
+export const DATA_TABLES = ['chains', 'assets', 'chain_policy'] as const;
+
+/**
+ * The only files that may carry data rows: generated from the reviewed
+ * catalog (P1.T8 verifier M2: a hand-written INSERT in any other file, even
+ * one whose ALTERS lists the table, is refused).
+ */
+export const DATA_FILES = ['007_chain_catalog.sql'] as const;
+
+/**
+ * Whole files frozen once reviewed: the first 16 hex digits of the SHA-256 of
+ * the file. A catalog change after 007 ships as a new forward migration, never
+ * as a rewrite of 007, which shared databases would never re-apply (P1.T8
+ * verifier M1; RULES.md §6.9 forward-only). The DB gate's pristine step
+ * proves the loaded tables still equal the catalog.
+ */
+export const FROZEN_FILES: Readonly<Partial<Record<MigrationFile, string>>> = {
+  '007_chain_catalog.sql': 'bbebb319505b4c93',
 };
 
 /**

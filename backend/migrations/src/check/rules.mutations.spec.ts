@@ -583,6 +583,70 @@ const M: readonly Mutation[] = [
     rule: 'down-symmetry',
     message: 'never created',
   },
+  // --- Migration 007 (P1.T8.S1 catalog data).
+  {
+    name: '007: rows written into a money table',
+    file: '007_chain_catalog.sql',
+    find: 'INSERT INTO chains (',
+    replace: "INSERT INTO ledger_accounts (id) VALUES ('acct_x');\nINSERT INTO chains (",
+    rule: 'statement-shape',
+  },
+  {
+    name: '007: a computed value instead of a literal',
+    file: '007_chain_catalog.sql',
+    find: "('asset_eth_ethereum', 'ethereum', 'ETH', 'native', NULL, 18, false)",
+    replace: "('asset_eth_ethereum', 'ethereum', 'ETH', 'native', NULL, (SELECT 18), false)",
+    rule: 'statement-shape',
+  },
+  {
+    name: '007: the down section forgets the asset rows',
+    file: '007_chain_catalog.sql',
+    find: 'DELETE FROM assets WHERE id IN (',
+    replace: 'DELETE FROM chain_policy WHERE chain_id IN (',
+    rule: 'down-symmetry',
+    message: 'never deletes the rows inserted into assets',
+  },
+  {
+    name: '007: rows deleted in the up section',
+    file: '007_chain_catalog.sql',
+    find: 'INSERT INTO chains (',
+    replace: "DELETE FROM chains WHERE id IN ('x');\nINSERT INTO chains (",
+    rule: 'statement-shape',
+  },
+  {
+    name: 'a catalog row inserted by a migration that may not touch chains',
+    file: '005_ledger_hardening.sql',
+    find: 'CREATE UNIQUE INDEX ledger_entries_reversal_once_uq',
+    replace:
+      "INSERT INTO chains (id) VALUES ('x');\nCREATE UNIQUE INDEX ledger_entries_reversal_once_uq",
+    rule: 'statement-shape',
+    message: 'acts on chains',
+  },
+  {
+    name: '007 rewritten in place (a shared database would never re-apply it)',
+    file: '007_chain_catalog.sql',
+    find: "'0x55d398326f99059ff775485246999027b3197955', 18, true)",
+    replace: "'0x55d398326f99059ff775485246999027b3197955', 6, true)",
+    rule: 'pinned',
+    message: 'a frozen file changed',
+  },
+  {
+    name: '007: a number written as a quoted string (Postgres would coerce it)',
+    file: '007_chain_catalog.sql',
+    find: "('asset_eth_ethereum', 'ethereum', 'ETH', 'native', NULL, 18, false)",
+    replace: "('asset_eth_ethereum', 'ethereum', 'ETH', 'native', NULL, '1e1', false)",
+    rule: 'statement-shape',
+    message: 'a number written as a quoted string',
+  },
+  {
+    name: 'a hand-written catalog row in 006, whose ALTERS lists assets',
+    file: '006_chain_policy.sql',
+    find: 'CREATE UNIQUE INDEX assets_id_chain_uq ON assets (id, chain_id);',
+    replace:
+      "CREATE UNIQUE INDEX assets_id_chain_uq ON assets (id, chain_id);\nINSERT INTO assets (id, chain_id, symbol, kind, contract_address, decimals, is_stablecoin) VALUES ('asset_usdt_base', 'base', 'USDT', 'erc20', '0x0000000000000000000000000000000000000001', 18, true);",
+    rule: 'statement-shape',
+    message: 'data rows only in the generated catalog files',
+  },
   // --- Migration 006 (P1.T5.S3 chain_policy, operator rulings 2026-10-15, GD-81).
   {
     name: '006: chain_policy without its scope index (no key at all)',
