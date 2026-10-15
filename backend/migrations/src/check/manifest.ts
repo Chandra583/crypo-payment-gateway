@@ -80,6 +80,7 @@ export const MIGRATION_FILES = [
   '003_ledger.sql',
   '004_events_outbox.sql',
   '005_ledger_hardening.sql',
+  '006_chain_policy.sql',
 ] as const;
 
 export type MigrationFile = (typeof MIGRATION_FILES)[number];
@@ -91,6 +92,8 @@ export type MigrationFile = (typeof MIGRATION_FILES)[number];
  */
 export const ALTERS: Readonly<Partial<Record<MigrationFile, readonly string[]>>> = {
   '005_ledger_hardening.sql': ['ledger_entries'],
+  // The composite key target for chain_policy's asset-on-chain foreign key (GD-81).
+  '006_chain_policy.sql': ['assets'],
 };
 
 /**
@@ -119,15 +122,22 @@ export interface TableSpec {
   /**
    * How the primary key is checked: `prefix` = ULID with the shared prefix
    * CHECK (`idCheckSql`); `natural` = natural or composite key, no prefix
-   * (IV.3 stance, 04-lld §0); `asset` = the 04-lld §2.2 `asset_…` pattern.
+   * (IV.3 stance, 04-lld §0); `asset` = the 04-lld §2.2 `asset_…` pattern;
+   * `scope` = no primary key, unique by the expression index `scopeIndex`
+   * (04-lld writes chain_policy so: a NULL asset_id is the chain-wide row).
    */
-  readonly key: 'prefix' | 'natural' | 'asset';
+  readonly key: 'prefix' | 'natural' | 'asset' | 'scope';
+  /** For `key: 'scope'`: the unique index that is the table's key. */
+  readonly scopeIndex?: string;
   /** Partition key for monthly range partitioning (RULES.md §6.8). */
   readonly partitionBy?: string;
 }
 
-/** The 28 tables of migrations 001–004 (full FK closure; operator decision 2026-10-14). */
-export const MANIFEST_28: Readonly<Record<string, TableSpec>> = {
+/**
+ * The tables migrations create: the 28 of 001–004 (full FK closure; operator
+ * decision 2026-10-14) and chain_policy (006, P1.T5.S3).
+ */
+export const MANIFEST: Readonly<Record<string, TableSpec>> = {
   chains: { migration: '001_catalog_identity.sql', grant: 'R', key: 'natural' },
   assets: { migration: '001_catalog_identity.sql', grant: 'R', key: 'asset' },
   merchants: { migration: '001_catalog_identity.sql', grant: 'O', key: 'prefix' },
@@ -168,6 +178,14 @@ export const MANIFEST_28: Readonly<Record<string, TableSpec>> = {
     partitionBy: 'attempted_at',
   },
   idempotency_keys: { migration: '004_events_outbox.sql', grant: 'D', key: 'natural' },
+  // Read-only for app_rw (operator ruling 2026-10-15, GD-81): limits that decide
+  // dust and tolerance, loaded by the owner; admin edits wait for GD-67's role.
+  chain_policy: {
+    migration: '006_chain_policy.sql',
+    grant: 'R',
+    key: 'scope',
+    scopeIndex: 'chain_policy_scope_uq',
+  },
 };
 
 /**
@@ -175,6 +193,13 @@ export const MANIFEST_28: Readonly<Record<string, TableSpec>> = {
  * Every other foreign key is ON DELETE RESTRICT, written explicitly.
  */
 export const CASCADE_ALLOWED = ['totp_credentials.user_id', 'recovery_codes.user_id'] as const;
+
+/**
+ * Table-level (composite) foreign keys, the only ones not written inline on a
+ * column: a multi-column key cannot be. Each must be ON DELETE RESTRICT to a
+ * manifest table. chain_policy's ties its asset to its chain (GD-81).
+ */
+export const COMPOSITE_FOREIGN_KEYS = ['chain_policy.chain_policy_asset_on_chain_fkey'] as const;
 
 /** Columns whose name says "amount" but that hold no money (energy units; an enum). */
 export const NON_MONEY_AMOUNT_COLUMNS = [
@@ -248,6 +273,39 @@ export const DEVIATIONS = {
     design: 'amount_base NUMERIC(78,0) CHECK (amount_base > 0)',
     ours: "amount_base NUMERIC(78,0) CHECK (amount_base > 0 AND amount_base <> 'NaN')",
   },
+  /**
+   * chain_policy guards (operator ruling 2026-10-15, GD-81): range CHECKs on
+   * every limit (NaN excluded, as nanGuard) and the asset tied to the row's
+   * chain. Each maps one design item to ours; `addedItems` are new items.
+   */
+  columnGuards: [
+    {
+      table: 'chain_policy',
+      design: 'dust_floor_base_units NUMERIC(78,0) NOT NULL',
+      ours: "dust_floor_base_units NUMERIC(78,0) NOT NULL CHECK (dust_floor_base_units >= 0 AND dust_floor_base_units <> 'NaN')",
+    },
+    {
+      table: 'chain_policy',
+      design: 'min_sweep_usd_minor BIGINT',
+      ours: 'min_sweep_usd_minor BIGINT CHECK (min_sweep_usd_minor >= 0)',
+    },
+    {
+      table: 'chain_policy',
+      design: 'fee_cap_ratio_bps INT',
+      ours: 'fee_cap_ratio_bps INT CHECK (fee_cap_ratio_bps BETWEEN 0 AND 10000)',
+    },
+    {
+      table: 'chain_policy',
+      design: 'high_value_tier_usd_minor BIGINT',
+      ours: 'high_value_tier_usd_minor BIGINT CHECK (high_value_tier_usd_minor > 0)',
+    },
+  ],
+  addedItems: [
+    {
+      table: 'chain_policy',
+      ours: 'CONSTRAINT chain_policy_asset_on_chain_fkey FOREIGN KEY (asset_id, chain_id) REFERENCES assets(id, chain_id) ON DELETE RESTRICT',
+    },
+  ],
   deferredForeignKeys: [
     {
       table: 'payments',

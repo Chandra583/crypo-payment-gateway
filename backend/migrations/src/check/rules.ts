@@ -29,7 +29,8 @@ import {
   CASCADE_ALLOWED,
   FUNCTIONS,
   GRANT_CLASSES,
-  MANIFEST_28,
+  COMPOSITE_FOREIGN_KEYS,
+  MANIFEST,
   MIGRATION_FILES,
   NON_MONEY_AMOUNT_COLUMNS,
   PINNED_SEARCH_PATH,
@@ -159,6 +160,8 @@ const UP_SHAPES: readonly RegExp[] = [
   ),
   /^CREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION assert_group_balanced\(\)$/,
   /^CREATE TRIGGER ledger_entries_leg_matches_account BEFORE INSERT ON ledger_entries FOR EACH ROW EXECUTE FUNCTION assert_leg_matches_account\(\)$/,
+  // 04-lld §2.11 verbatim: chain_policy's key, an expression index (NULL asset = '*').
+  /^CREATE UNIQUE INDEX chain_policy_scope_uq ON chain_policy \(chain_id, COALESCE\(asset_id, '\*'\)\)$/,
   // Expand-only CHECKs on an existing table: added NOT VALID, then validated.
   new RegExp(`^ALTER TABLE ${IDENT} ADD CONSTRAINT ${IDENT} CHECK \\(.+\\) NOT VALID$`),
   new RegExp(`^ALTER TABLE ${IDENT} VALIDATE CONSTRAINT ${IDENT}$`),
@@ -185,7 +188,7 @@ const DOWN_SHAPES: readonly RegExp[] = [
 
 /** Column types the schema uses. A new type (a float alias, an array of one) is a reviewed change. */
 const COLUMN_TYPES =
-  /^(TEXT|TEXT\[\]|CITEXT|BIGINT|INTEGER|SMALLINT|BOOLEAN|NUMERIC\([0-9]+,[0-9]+\)|TIMESTAMPTZ|JSONB|BYTEA|CHAR\([0-9]+\)|INET|CIDR\[\])$/;
+  /^(TEXT|TEXT\[\]|CITEXT|BIGINT|INTEGER|INT|SMALLINT|BOOLEAN|NUMERIC\([0-9]+,[0-9]+\)|TIMESTAMPTZ|JSONB|BYTEA|CHAR\([0-9]+\)|INET|CIDR\[\])$/;
 
 export function checkMigrations(sources: readonly MigrationSource[]): Violation[] {
   const v: Violation[] = [];
@@ -251,14 +254,14 @@ export function checkMigrations(sources: readonly MigrationSource[]): Violation[
       if (!(REGISTRY_53 as readonly string[]).includes(t.name)) {
         add('registry', p.file, `table ${t.name} is not in the 04-lld §0 registry`);
       }
-      const spec = MANIFEST_28[t.name];
-      if (spec === undefined) add('registry', p.file, `table ${t.name} is not in MANIFEST_28`);
+      const spec = MANIFEST[t.name];
+      if (spec === undefined) add('registry', p.file, `table ${t.name} is not in MANIFEST`);
       else if (spec.migration !== p.file) {
         add('registry', p.file, `table ${t.name} belongs in ${spec.migration}`);
       }
     }
   }
-  for (const name of Object.keys(MANIFEST_28)) {
+  for (const name of Object.keys(MANIFEST)) {
     if (!allTables.has(name)) add('registry', '*', `manifest table ${name} is never created`);
   }
 
@@ -335,7 +338,7 @@ function checkFile(p: ParsedMigration, add: Add): void {
   checkShapes(p, add);
 
   for (const t of p.tables) {
-    const spec = MANIFEST_28[t.name];
+    const spec = MANIFEST[t.name];
     const col = (name: string) => t.columns.find((c) => c.name === name);
 
     // id-check ---------------------------------------------------------------
@@ -364,6 +367,13 @@ function checkFile(p: ParsedMigration, add: Add): void {
         t.columns.some((c) => c.rest.includes('PRIMARY KEY')) ||
         t.constraints.some((c) => c.startsWith('PRIMARY KEY'));
       if (!hasPk) add('id-check', f, `${t.name} has no primary key`);
+    } else if (spec?.key === 'scope') {
+      // Keyed by a unique expression index instead of a primary key (04-lld §2.11).
+      const keyed = p.up.some((x) =>
+        x.text.startsWith(`CREATE UNIQUE INDEX ${spec.scopeIndex ?? '?'} ON ${t.name} `),
+      );
+      if (!keyed)
+        add('id-check', f, `${t.name} has no unique scope index ${String(spec.scopeIndex)}`);
     }
     for (const c of t.columns) {
       const pattern = /~ '\^([a-z]+_)\[/.exec(c.rest);
@@ -642,9 +652,27 @@ const CANONICAL_FK = new RegExp(
   `^REFERENCES (${IDENT})\\((${IDENT})\\)(?: ON DELETE (RESTRICT|CASCADE|SET NULL|SET DEFAULT|NO ACTION))?(?=,|$| [A-Z(-])`,
 );
 
+const COMPOSITE_FK = new RegExp(
+  `^CONSTRAINT (${IDENT}) FOREIGN KEY \\(${IDENT}(?:, ${IDENT})+\\) REFERENCES (${IDENT})\\(${IDENT}(?:, ${IDENT})+\\) ON DELETE RESTRICT$`,
+);
+
 function checkReferences(file: string, table: string, item: string, add: Add): void {
   const column = new RegExp(`^(${IDENT}) `).exec(item)?.[1] ?? '?';
   const qualified = `${table}.${column}`;
+  const composite = COMPOSITE_FK.exec(item);
+  if (composite !== null) {
+    if (
+      !(COMPOSITE_FOREIGN_KEYS as readonly string[]).includes(`${table}.${composite[1] as string}`)
+    )
+      add(
+        'on-delete',
+        file,
+        `${table}: composite foreign key ${composite[1] as string} is not listed`,
+      );
+    if (MANIFEST[composite[2] as string] === undefined)
+      add('on-delete', file, `${table}: ${composite[1] as string} references outside the manifest`);
+    return;
+  }
   if (/^(CONSTRAINT \S+ )?FOREIGN KEY\b/i.test(item)) {
     add(
       'on-delete',
@@ -665,7 +693,7 @@ function checkReferences(file: string, table: string, item: string, add: Add): v
       continue;
     }
     const target = m[1] as string;
-    if (MANIFEST_28[target] === undefined)
+    if (MANIFEST[target] === undefined)
       add('on-delete', file, `${qualified} references ${target}, outside the manifest`);
     const action = m[3];
     if (action === undefined)
@@ -701,7 +729,7 @@ function checkGrants(p: ParsedMigration, add: Add): void {
     }
   }
   for (const t of p.tables) {
-    const spec = MANIFEST_28[t.name];
+    const spec = MANIFEST[t.name];
     if (spec === undefined) continue;
     const want = [...GRANT_CLASSES[spec.grant]].sort().join(',');
     const got = [...(granted.get(t.name) ?? [])].sort().join(',');

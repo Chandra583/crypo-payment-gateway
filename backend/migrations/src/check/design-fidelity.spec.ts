@@ -4,12 +4,12 @@
  * every SQL block, and requires each statement of migrations 001–004 to be
  * either the design's own statement (after the DEVIATIONS in manifest.ts) or
  * one of the named ADDITIONS below. It also requires every design index,
- * comment, trigger and REVOKE on the 28 tables to be present. Planted changes
+ * comment, trigger and REVOKE on the manifest tables to be present. Planted changes
  * at the bottom prove the comparison is not vacuous (RULES.md §8.11).
  */
 import { describe, expect, it } from 'vitest';
 import { LEDGER_EVENT_TYPES } from '@gateway/shared';
-import { DEVIATIONS, MANIFEST_28, PINNED_STATEMENTS, REGISTRY_53 } from './manifest.js';
+import { DEVIATIONS, MANIFEST, PINNED_STATEMENTS, REGISTRY_53 } from './manifest.js';
 import { parseMigration, pinKey, pinOf, type MigrationSource } from './rules.js';
 import { loadMigrationSources, readRepoFile } from './load.js';
 import { parseCreateTable, splitStatements, type CreateTable } from './scan.js';
@@ -70,6 +70,15 @@ const ADDITIONS: readonly (readonly [RegExp, string])[] = [
     /^SELECT ensure_monthly_partitions\('(chain_txs|webhook_deliveries)'\)$/,
     'the partition window (§2.9)',
   ],
+  // Migration 006 (P1.T5.S3, operator rulings 2026-10-15, GD-81).
+  [
+    /^CREATE UNIQUE INDEX assets_id_chain_uq ON assets \(id, chain_id\)$/,
+    "GD-81: the target of chain_policy's asset-on-chain foreign key",
+  ],
+  [
+    /^COMMENT ON COLUMN chain_policy\.dust_floor_base_units IS '/,
+    'GD-81: what a chain-wide dust floor means',
+  ],
 ];
 
 /** Canonical spacing outside literals: no space inside parentheses or around commas. */
@@ -117,7 +126,7 @@ for (const s of designStatements) {
     designTables.set(t.name, t);
   }
 }
-const ourTableNames = Object.keys(MANIFEST_28);
+const ourTableNames = Object.keys(MANIFEST);
 /** The table a design-side index, comment, trigger or REVOKE acts on. */
 const onTable = (s: string): string | undefined =>
   /^(?:CREATE (?:UNIQUE )?INDEX [a-z_]+ ON|COMMENT ON COLUMN|CREATE (?:CONSTRAINT )?TRIGGER [a-z_]+ (?:BEFORE|AFTER) [A-Z ]+ ON|REVOKE [A-Z, ]+ ON) ([a-z_]+)\b/.exec(
@@ -150,6 +159,19 @@ function fidelityProblems(sources: readonly MigrationSource[]): string[] {
     }
     for (const d of DEVIATIONS.deferredForeignKeys) {
       if (d.table === name) items = items.map((i) => (i === canon(d.ours) ? canon(d.design) : i));
+    }
+    for (const g of DEVIATIONS.columnGuards) {
+      if (g.table === name)
+        items = items.map((i) =>
+          i === canon(towardDesign(g.ours)) ? canon(towardDesign(g.design)) : i,
+        );
+    }
+    for (const a of DEVIATIONS.addedItems) {
+      if (a.table === name) {
+        const added = canon(towardDesign(a.ours));
+        if (!items.includes(added)) problems.push(`${name}: the added item is missing: ${a.ours}`);
+        items = items.filter((i) => i !== added);
+      }
     }
     const want = theirs.items.map(canon);
     if (items.length !== want.length)
@@ -210,7 +232,7 @@ describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
     expect(names).toEqual([...LEDGER_EVENT_TYPES]);
   });
 
-  it('the design defines all 28 tables and the §3.4 balance function', () => {
+  it('the design defines every manifest table and the §3.4 balance function', () => {
     expect(ourTableNames.filter((t) => !designTables.has(t))).toEqual([]);
     expect(
       designStatements.some((s) =>
@@ -273,6 +295,30 @@ describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
       '001_catalog_identity.sql',
       "  RAISE EXCEPTION 'append-only: % on %', TG_OP, TG_TABLE_NAME;\n",
       "  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;\n  RETURN NEW;\n",
+    ],
+    [
+      'the NaN guard dropped from chain_policy',
+      '006_chain_policy.sql',
+      "CHECK (dust_floor_base_units >= 0 AND dust_floor_base_units <> 'NaN')",
+      'CHECK (dust_floor_base_units >= 0)',
+    ],
+    [
+      'the fee cap widened past 100 %',
+      '006_chain_policy.sql',
+      'CHECK (fee_cap_ratio_bps BETWEEN 0 AND 10000)',
+      'CHECK (fee_cap_ratio_bps BETWEEN 0 AND 100000)',
+    ],
+    [
+      'the asset-on-chain key removed',
+      '006_chain_policy.sql',
+      ',\n  CONSTRAINT chain_policy_asset_on_chain_fkey FOREIGN KEY (asset_id, chain_id) REFERENCES assets(id, chain_id) ON DELETE RESTRICT',
+      '',
+    ],
+    [
+      'the scope index without its COALESCE (two chain-wide rows per chain)',
+      '006_chain_policy.sql',
+      "ON chain_policy (chain_id, COALESCE(asset_id, '*'));",
+      'ON chain_policy (chain_id, asset_id);',
     ],
     [
       'the NaN guard dropped from the ledger',
