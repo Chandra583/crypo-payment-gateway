@@ -1,5 +1,7 @@
 # GD-05: RPC vendor shortlist (DRAFT, a decision aid, not a decision)
 
+> **GD-86 RULED 2026-10-15:** BSC must expose fast-finality `finalized` at both vendors (a hard requirement for the BSC pair; else 120-block fallback with an alert).
+>
 > **Status: DRAFT for the operator, AWAITING_HUMAN** (GD-05; PHASES P1.T9.S1). Researched by an agent on 2026-10-15 from vendors' own pages, read through a summarising fetcher; **re-read every number you sign on against the live page.** The BSC finality figures in §5 were re-checked directly against BNB Chain's docs the same day (GD-86). Nothing was signed up for, no vendor was contacted, no keyed call was made.
 
 Prepared 2026-10-15 for the operator (P1.T9.S1 / O1). Nothing was signed up for, no vendor was contacted, and no keyed API call was made. Every fact cites a vendor's own page, listed as `[key]` in §7. Pages were read through an automated fetcher that summarises them, so **re-read any number you sign on against the live page**. Two kinds of source are marked: `[S]` means a search-result excerpt of a vendor page that did not render, and `hint` means a third-party source. "n/p" means not published.
