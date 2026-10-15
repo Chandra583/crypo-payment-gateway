@@ -1,0 +1,259 @@
+/**
+ * The DDL is the frozen design's DDL (operator decision 2026-10-14: "verbatim
+ * + GD rows"). This spec re-reads docs/design/04-lld-data-billing.md, takes
+ * every SQL block, and requires each statement of migrations 001–004 to be
+ * either the design's own statement (after the DEVIATIONS in manifest.ts) or
+ * one of the named ADDITIONS below. It also requires every design index,
+ * comment, trigger and REVOKE on the 28 tables to be present. Planted changes
+ * at the bottom prove the comparison is not vacuous (RULES.md §8.11).
+ */
+import { describe, expect, it } from 'vitest';
+import { DEVIATIONS, MANIFEST_28, PINNED_STATEMENTS, REGISTRY_53 } from './manifest.js';
+import { parseMigration, pinKey, pinOf, type MigrationSource } from './rules.js';
+import { loadMigrationSources, readRepoFile } from './load.js';
+import { parseCreateTable, splitStatements, type CreateTable } from './scan.js';
+
+const DESIGN_PATH = 'docs/design/04-lld-data-billing.md';
+const design = readRepoFile(DESIGN_PATH);
+
+/** Statements this package adds, each with the reason it exists. */
+const ADDITIONS: readonly (readonly [RegExp, string])[] = [
+  [/^DO \$role\$ .* \$role\$$/, 'creates the NOLOGIN app_rw role the design REVOKEs from (§2.7)'],
+  [/^GRANT USAGE ON SCHEMA public TO app_rw$/, 'app_rw must reach the schema'],
+  [/^GRANT [A-Z, ]+ ON [a-z_, ]+ TO app_rw$/, 'grant classes (manifest.ts GRANT_CLASSES)'],
+  [/^CREATE EXTENSION IF NOT EXISTS citext$/, 'users.email is CITEXT (§2.8)'],
+  [
+    /^CREATE FUNCTION (set_updated_at|raise_append_only)\(\) RETURNS trigger /,
+    '§2.1 updated_at trigger; §2.7 names raise_append_only',
+  ],
+  [/^CREATE FUNCTION ensure_monthly_partitions\(/, 'RULES.md §6.8 partition pre-creation'],
+  [
+    /^REVOKE EXECUTE ON FUNCTION ensure_monthly_partitions\(regclass, integer, timestamptz\) FROM PUBLIC$/,
+    'owner-only',
+  ],
+  [
+    /^CREATE TRIGGER ([a-z_]+)_set_updated_at BEFORE UPDATE ON \1 FOR EACH ROW EXECUTE FUNCTION set_updated_at\(\)$/,
+    '§2.1 "updated_at via trigger"',
+  ],
+  [
+    /^CREATE TRIGGER ledger_entries_no_truncate BEFORE TRUNCATE ON ledger_entries FOR EACH STATEMENT EXECUTE FUNCTION raise_append_only\(\)$/,
+    'the owner keeps TRUNCATE; §3.4 invariant 2',
+  ],
+  [/^ALTER FUNCTION assert_group_balanced\(\) SET search_path = public, pg_temp$/, 'GD-68'],
+  [
+    /^ALTER TABLE payments ADD CONSTRAINT payments_deposit_address_id_fkey FOREIGN KEY \(deposit_address_id\) REFERENCES deposit_addresses\(id\)$/,
+    'DEVIATIONS.deferredForeignKeys',
+  ],
+  [
+    /^SELECT ensure_monthly_partitions\('(chain_txs|webhook_deliveries)'\)$/,
+    'the partition window (§2.9)',
+  ],
+];
+
+/** Canonical spacing outside literals: no space inside parentheses or around commas. */
+function canon(text: string): string {
+  let out = '';
+  let quote: string | undefined;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] as string;
+    if (quote !== undefined) {
+      out += ch;
+      if (ch === quote) quote = undefined;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += ch;
+    } else if (
+      ch === ' ' &&
+      (out.endsWith('(') || out.endsWith(',') || text[i + 1] === ')' || text[i + 1] === ',')
+    ) {
+      continue;
+    } else out += ch;
+  }
+  return out;
+}
+
+/** Ours, mapped back onto the design's spelling by exactly the listed DEVIATIONS. */
+function towardDesign(text: string): string {
+  return text
+    .split(DEVIATIONS.explicitOnDeleteRestrict)
+    .join('')
+    .split(DEVIATIONS.idPattern.ours)
+    .join(DEVIATIONS.idPattern.design);
+}
+
+const designStatements = splitStatements(
+  [...design.matchAll(/```sql\n([\s\S]*?)```/g)].map((m) => m[1] as string).join('\n;\n'),
+).map((s) => s.text);
+const designCanon = new Set(designStatements.map(canon));
+const designTables = new Map<string, CreateTable>();
+for (const s of designStatements) {
+  const t = parseCreateTable(s);
+  if (t !== undefined) {
+    if (designTables.has(t.name)) throw new Error(`04-lld defines ${t.name} twice`);
+    designTables.set(t.name, t);
+  }
+}
+const ourTableNames = Object.keys(MANIFEST_28);
+/** The table a design-side index, comment, trigger or REVOKE acts on. */
+const onTable = (s: string): string | undefined =>
+  /^(?:CREATE (?:UNIQUE )?INDEX [a-z_]+ ON|COMMENT ON COLUMN|CREATE (?:CONSTRAINT )?TRIGGER [a-z_]+ (?:BEFORE|AFTER) [A-Z ]+ ON|REVOKE [A-Z, ]+ ON) ([a-z_]+)\b/.exec(
+    s,
+  )?.[1];
+const designOnOurTables = designStatements.filter((s) => ourTableNames.includes(onTable(s) ?? ''));
+
+/** Every difference between `sources` and the design that DEVIATIONS/ADDITIONS do not explain. */
+function fidelityProblems(sources: readonly MigrationSource[]): string[] {
+  const problems: string[] = [];
+  const ours = sources.flatMap((s) => parseMigration(s).up.map((x) => x.text));
+  const ourTables = new Map(
+    ours
+      .map((s) => parseCreateTable(s))
+      .filter((t): t is CreateTable => t !== undefined)
+      .map((t) => [t.name, t]),
+  );
+  for (const name of ourTableNames) {
+    const mine = ourTables.get(name);
+    const theirs = designTables.get(name);
+    if (mine === undefined || theirs === undefined) {
+      problems.push(`${name}: ${mine === undefined ? 'not created' : 'not in the design'}`);
+      continue;
+    }
+    let items = mine.items.map((i) => canon(towardDesign(i)));
+    if (DEVIATIONS.nanGuard.table === name) {
+      items = items.map((i) =>
+        i === canon(DEVIATIONS.nanGuard.ours) ? canon(DEVIATIONS.nanGuard.design) : i,
+      );
+    }
+    for (const d of DEVIATIONS.deferredForeignKeys) {
+      if (d.table === name) items = items.map((i) => (i === canon(d.ours) ? canon(d.design) : i));
+    }
+    const want = theirs.items.map(canon);
+    if (items.length !== want.length)
+      problems.push(`${name}: ${items.length} items, design has ${want.length}`);
+    items.forEach((item, k) => {
+      if (item !== want[k])
+        problems.push(`${name} item ${k}: ${item}  ≠ design: ${String(want[k])}`);
+    });
+    if (mine.partitionBy !== theirs.partitionBy) problems.push(`${name}: partitioning differs`);
+  }
+  for (const s of ours) {
+    if (parseCreateTable(s) !== undefined) continue;
+    const t = towardDesign(s);
+    // An addition whose body can hide DDL (the role block, a function) must also
+    // be the reviewed text: its pin in manifest.ts PINNED_STATEMENTS.
+    const key = pinKey(s);
+    if (key !== undefined && !designCanon.has(canon(t)) && PINNED_STATEMENTS[key] !== pinOf(s)) {
+      problems.push(`${key}: not the reviewed text (pin mismatch)`);
+      continue;
+    }
+    if (!designCanon.has(canon(t)) && !ADDITIONS.some(([re]) => re.test(t)))
+      problems.push(`unexplained: ${s}`);
+  }
+  const mine = new Set(ours.map((s) => canon(towardDesign(s))));
+  for (const s of designOnOurTables)
+    if (!mine.has(canon(s))) problems.push(`design statement missing: ${s}`);
+  return problems;
+}
+
+describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
+  const pristine = loadMigrationSources();
+
+  it('REGISTRY_53 is the §0 registry, verbatim', () => {
+    const section = design.slice(
+      design.indexOf('## 0. Canonical table registry'),
+      design.indexOf('**Registry count: 53 tables**'),
+    );
+    const names = section
+      .split('\n')
+      .filter((line) => line.startsWith('| ') && !line.startsWith('| Domain'))
+      .flatMap((line) => {
+        const cell = (line.split('|')[2] ?? '').replace(/\s\(.*$/, '');
+        return [...cell.matchAll(/`([a-z_]+)`/g)].map((m) => m[1] as string);
+      });
+    expect(names).toHaveLength(53);
+    expect([...names].sort()).toEqual([...REGISTRY_53].sort());
+  });
+
+  it('the design defines all 28 tables and the §3.4 balance function', () => {
+    expect(ourTableNames.filter((t) => !designTables.has(t))).toEqual([]);
+    expect(
+      designStatements.some((s) =>
+        s.startsWith('CREATE OR REPLACE FUNCTION assert_group_balanced()'),
+      ),
+    ).toBe(true);
+    // The comparison below has something to compare: indexes, comments, the ledger triggers.
+    expect(designOnOurTables.length).toBeGreaterThan(20);
+  });
+
+  it('migrations 001–004 are the design text plus the named deviations and additions', () => {
+    expect(fidelityProblems(pristine)).toEqual([]);
+  });
+
+  const planted: readonly (readonly [string, string, string, string])[] = [
+    [
+      'a column type changed',
+      '002_money_in_core.sql',
+      'attempts       SMALLINT NOT NULL DEFAULT 0,',
+      'attempts       INTEGER NOT NULL DEFAULT 0,',
+    ],
+    [
+      'a design CHECK dropped',
+      '003_ledger.sql',
+      '  CONSTRAINT one_amount CHECK ((amount_minor IS NULL) <> (amount_base IS NULL)),\n',
+      '',
+    ],
+    [
+      'a column added',
+      '001_catalog_identity.sql',
+      '  revoked_at   timestamptz,\n  created_at timestamptz NOT NULL DEFAULT now()\n);\nCREATE INDEX api_keys_live_ix',
+      '  revoked_at   timestamptz,\n  secret_hint  TEXT,\n  created_at timestamptz NOT NULL DEFAULT now()\n);\nCREATE INDEX api_keys_live_ix',
+    ],
+    [
+      'a design index dropped',
+      '002_money_in_core.sql',
+      'CREATE INDEX payments_rollup_ix ON payments (merchant_id, settled_at) WHERE settled_at IS NOT NULL;',
+      '',
+    ],
+    [
+      'a design index altered',
+      '004_events_outbox.sql',
+      "  WHERE status IN ('pending','delivering');",
+      "  WHERE status = 'pending';",
+    ],
+    [
+      'the balance function edited',
+      '003_ledger.sql',
+      "GROUP BY COALESCE(asset_id,'USD')",
+      'GROUP BY account_id',
+    ],
+    [
+      'an unexplained statement',
+      '004_events_outbox.sql',
+      'CREATE INDEX idempotency_keys_purge_ix ON idempotency_keys (expires_at);',
+      'CREATE INDEX idempotency_keys_purge_ix ON idempotency_keys (expires_at);\nCREATE INDEX events_type_ix ON events (type);',
+    ],
+    [
+      'an added function body changed (raise_append_only returns the row)',
+      '001_catalog_identity.sql',
+      "  RAISE EXCEPTION 'append-only: % on %', TG_OP, TG_TABLE_NAME;\n",
+      "  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;\n  RETURN NEW;\n",
+    ],
+    [
+      'the NaN guard dropped from the ledger',
+      '003_ledger.sql',
+      "CHECK (amount_base > 0 AND amount_base <> 'NaN'),",
+      'CHECK (amount_base > 0 AND amount_base >= 0),',
+    ],
+  ];
+
+  it.each(planted)('a planted change is reported: %s', (_name, file, find, replace) => {
+    const target = pristine.find((s) => s.file === file);
+    expect(target?.content.includes(find), 'the planted change still applies').toBe(true);
+    const mutated = pristine.map((s) =>
+      s.file === file ? { file, content: s.content.replace(find, () => replace) } : s,
+    );
+    expect(fidelityProblems(mutated).length).toBeGreaterThan(0);
+  });
+});

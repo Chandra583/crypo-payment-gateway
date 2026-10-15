@@ -23,7 +23,7 @@ The definitive tree is **`docs/adr/0015-repo-layout-frontend-backend.md`**, whic
 - `packages/{chain-adapter,ledger,shared,api-contract,auth,observability,config}` — shared libraries, never deployed alone
 - `infrastructure/{ci,terraform,docker}/` — CI checkers (incl. gate 6 `ci/iac-policy`); the AWS baseline skeleton (never applied by an agent); local compose with Postgres 16 + Redis 7 (P1.T3.S1)
 
-That is 20 workspaces: the 13 canonical services of charter §2.5 plus the 7 shared packages. **These are health-endpoint-only skeletons: they carry no domain logic yet.** Placement rule for new code: browser UI → `frontend/`; server process or server-owned data → `backend/`; imported by more than one workspace → `packages/`; provisions/builds/checks/deploys → `infrastructure/`. `backend/migrations/` arrives with P1.T5, `tests/` with its owning test tasks, `integrations/woocommerce` with P6.T6. `contracts/` is omitted by design (no MVP contracts — GD-12).
+That is 21 workspaces: the 13 canonical services of charter §2.5, the 7 shared packages, and `backend/migrations` (the schema, P1.T5; not a service). **The services are health-endpoint-only skeletons: they carry no domain logic yet.** Placement rule for new code: browser UI → `frontend/`; server process or server-owned data → `backend/`; imported by more than one workspace → `packages/`; provisions/builds/checks/deploys → `infrastructure/`. `backend/migrations/` landed with P1.T5 (migrations 001–004, 28 tables), `tests/` arrives with its owning test tasks, `integrations/woocommerce` with P6.T6. `contracts/` is omitted by design (no MVP contracts — GD-12).
 
 `backend/signer` is the thinnest skeleton on purpose: it is the sole key custodian (charter §2.6), so it has no crypto dependency, no KMS client and no key handling. `.github/CODEOWNERS` designates every path under it for named human review — but that is **documentary until a remote and a real handle exist**, since GitHub evaluates CODEOWNERS only on pull requests. Until then, changes there need the operator's own eyes.
 
@@ -32,11 +32,11 @@ That is 20 workspaces: the 13 canonical services of charter §2.5 plus the 7 sha
 Node 22 LTS + pnpm via Corepack (`.nvmrc`, `package.json` `engines`/`packageManager`; out-of-range Node fails the install via `engineStrict` in `pnpm-workspace.yaml`).
 
 - `pnpm install --frozen-lockfile` — install; lockfile drift fails the build (`docs/DEPENDENCY_POLICY.md` §1)
-- `pnpm run build` · `test` · `lint` · `typecheck` · `format:check` — each fans out over all 20 workspaces via Turborepo
+- `pnpm run build` · `test` · `lint` · `typecheck` · `format:check` — each fans out over all 21 workspaces via Turborepo
 - Per-workspace: `pnpm --filter @gateway/<name> run <script>`
 - Health check: every service serves `GET /v1/health` (the signer's frozen route, 02-lld §9.1)
 
-**CI status:** the two 02-bootstrap §35 baseline lanes (`lint-typecheck`, `tests`) are wired and real. **All six security gates are implemented and fail closed on real findings** (secret scan, dependency audit, SAST, bundle scan, headers/CSP, and since P1.T3.S1 the IaC scan: credential-free Terraform plans → Trivy → the signer-zone policy in `infrastructure/ci/iac-policy`). **Since P1.T7.S1 the Spectral / OpenAPI breaking-change / changelog job is real too** (`infrastructure/ci/api-contract/gate.sh`: Spectral over `packages/api-contract/openapi.yaml`, codegen drift, oasdiff against the base ref — `/v1` is additive-only — and spec-diff ⇒ changelog-diff). Every job in `ci-gates-complete`'s `needs` is a real check; never soften a gate to go green (RULES.md §4.4, §8.1).
+**CI status:** the two 02-bootstrap §35 baseline lanes (`lint-typecheck`, `tests`) are wired and real. **All six security gates are implemented and fail closed on real findings** (secret scan, dependency audit, SAST, bundle scan, headers/CSP, and since P1.T3.S1 the IaC scan: credential-free Terraform plans → Trivy → the signer-zone policy in `infrastructure/ci/iac-policy`). **Since P1.T7.S1 the Spectral / OpenAPI breaking-change / changelog job is real too** (`infrastructure/ci/api-contract/gate.sh`: Spectral over `packages/api-contract/openapi.yaml`, codegen drift, oasdiff against the base ref — `/v1` is additive-only — and spec-diff ⇒ changelog-diff). **Since P1.T5 the `migrations` job** (`infrastructure/ci/migrations/db-gate.sh`) applies, reverts and re-applies the schema on a throwaway Postgres 16 and runs the DB suite. Every job in `ci-gates-complete`'s `needs` is a real check; never soften a gate to go green (RULES.md §4.4, §8.1).
 
 ## Agent-guidance files — this file is the only one
 
@@ -72,4 +72,4 @@ Graph usage policy, node contract, result states, and output standard: `docs/GRA
 
 ## Uncertainty — never assume silently (02-bootstrap §40)
 
-Hit an un-pinned question? Search `docs/DECISION_LOG.md` (the live GD register, GD-01…GD-66) first — it is almost certainly there with an owner, default, and needed-by date. Follow a pinned default; otherwise stop and escalate to the owner. New ambiguity = new GD row (+ ADR if architectural). `UNVERIFIABLE` is never recorded as done (PHASES.md §0). Blockers to keep surfacing: GD-56 (blocks mainnet alpha), GD-01 (blocks GA), GD-05/GD-10 (block Q1 exit).
+Hit an un-pinned question? Search `docs/DECISION_LOG.md` (the live GD register, GD-01…GD-77) first — it is almost certainly there with an owner, default, and needed-by date. Follow a pinned default; otherwise stop and escalate to the owner. New ambiguity = new GD row (+ ADR if architectural). `UNVERIFIABLE` is never recorded as done (PHASES.md §0). Blockers to keep surfacing: GD-56 (blocks mainnet alpha), GD-01 (blocks GA), GD-05/GD-10 (block Q1 exit).

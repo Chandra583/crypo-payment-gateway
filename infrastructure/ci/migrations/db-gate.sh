@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Migrations DB gate — P1.T5; RULES.md §6 (database), §8.2 layer 1.
+# The same script runs in CI (.github/workflows/ci.yml, job migrations) and on a
+# laptop with Docker + Node 22 + pnpm. It never touches the compose database or
+# any shared environment: it starts its own throwaway Postgres on a random
+# loopback port and removes it on exit.
+#
+#   1. migrate up through the CLI (all four migrations apply)
+#   2. migrate up again (nothing to apply: the ledger of applied files holds)
+#   3. migrate down all, then up (the Down sections are complete and in order)
+#   4. the DB suite (backend/migrations/src/**/*.dbtest.ts): catalog fingerprint
+#      across down/up, CHECKs, the app_rw privilege matrix, append-only ledger,
+#      balanced-group trigger incl. the temp-table shadow attack, partitions,
+#      outbox, idempotency storage
+#
+# Any failure fails the gate, a missing tool included. Never loosen a step to
+# get green (RULES.md §4.4, §8.1). The image below must equal the compose pin
+# (backend/migrations/src/check/drift.spec.ts enforces it).
+#
+# Usage: infrastructure/ci/migrations/db-gate.sh
+set -euo pipefail
+
+PG_IMAGE='postgres:16.15@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d'
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+PKG="$ROOT/backend/migrations"
+WORK="$(mktemp -d)"
+CONTAINER="gateway-migrations-gate-$$-$RANDOM"
+
+cleanup() {
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "::error::migrations gate: $*" >&2
+  exit 1
+}
+command -v docker >/dev/null || fail 'docker is required'
+command -v node >/dev/null || fail 'node is required'
+command -v pnpm >/dev/null || fail 'pnpm is required'
+docker info >/dev/null 2>&1 || fail 'the docker daemon is not running'
+
+# A fresh random password per run, passed through a 0600 env file rather than
+# the command line. It never leaves this process tree and is not printed.
+umask 077
+PASSWORD="$(node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex'))")"
+printf 'POSTGRES_USER=gateway\nPOSTGRES_DB=gateway\nPOSTGRES_PASSWORD=%s\n' "$PASSWORD" >"$WORK/pg.env"
+
+echo '── migrations · 0/4 throwaway postgres (loopback, random port)'
+docker run -d --name "$CONTAINER" --env-file "$WORK/pg.env" -p 127.0.0.1::5432 "$PG_IMAGE" >/dev/null ||
+  fail 'could not start postgres'
+# The image's init phase runs a socket-only server, so readiness is probed over
+# TCP: that answers only once the real server is up.
+ready=0
+for _ in $(seq 1 60); do
+  if docker exec "$CONTAINER" pg_isready -h 127.0.0.1 -U gateway -d gateway >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+[ "$ready" = 1 ] || {
+  docker logs "$CONTAINER" >&2 || true
+  fail 'postgres did not become ready in 60 s'
+}
+# The positive marker down runs and the DB suite require (runner.ts
+# DISPOSABLE_DATABASE_MARKER): loopback alone could be a tunnel to a shared
+# database. Set over the container's local socket, as the owner.
+docker exec "$CONTAINER" psql -U gateway -d gateway -v ON_ERROR_STOP=1 -qc \
+  "COMMENT ON DATABASE gateway IS 'gateway-disposable'" >/dev/null ||
+  fail 'could not mark the throwaway database disposable'
+PORT="$(docker port "$CONTAINER" 5432/tcp | sed -n 's/^127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' | head -n 1)"
+[ -n "$PORT" ] || fail 'could not read the mapped loopback port'
+export MIGRATIONS_DATABASE_URL="postgres://gateway:$PASSWORD@127.0.0.1:$PORT/gateway"
+export MIGRATIONS_TEST_DATABASE_URL="$MIGRATIONS_DATABASE_URL"
+
+pnpm --dir "$ROOT" exec turbo run build --filter=@gateway/migrations... >"$WORK/build.log" 2>&1 || {
+  cat "$WORK/build.log" >&2
+  fail 'build failed'
+}
+migrate() { node "$PKG/dist/cli.js" "$@"; }
+
+expect_count() { # <label> <expected> <cli output>
+  local got
+  got="$(printf '%s\n' "$3" | sed -n 's/^[a-z]*: \([0-9][0-9]*\) migration(s)$/\1/p')"
+  [ "$got" = "$2" ] || fail "$1: expected $2 migration(s), got '${got:-none}'"
+}
+
+echo '── migrations · 1/4 up'
+out="$(migrate up)" || fail 'migrate up failed'
+printf '%s\n' "$out"
+expect_count 'first up' 4 "$out"
+
+echo '── migrations · 2/4 up again is a no-op'
+out="$(migrate up)" || fail 'second migrate up failed'
+expect_count 'second up' 0 "$out"
+
+echo '── migrations · 3/4 down all, then up'
+out="$(MIGRATIONS_ALLOW_DOWN=1 migrate down all)" || fail 'migrate down all failed'
+printf '%s\n' "$out"
+expect_count 'down all' 4 "$out"
+out="$(migrate up)" || fail 'migrate up after down failed'
+expect_count 'up after down' 4 "$out"
+
+echo '── migrations · 4/4 DB suite'
+pnpm --dir "$ROOT" --filter @gateway/migrations run test:db || fail 'DB suite failed'
+
+echo 'migrations gate: PASS'

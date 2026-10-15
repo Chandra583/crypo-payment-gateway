@@ -8,7 +8,8 @@
 # to obtain a green build. Re-running until green without a fix is the same
 # violation. Changes to this file are human-reviewed PRs (CODEOWNERS).
 #
-# STATUS 2026-10-13 (P1.T4.S1 gates; gate 6 with P1.T3.S1; contract job with P1.T7.S1):
+# STATUS 2026-10-14 (P1.T4.S1 gates; gate 6 with P1.T3.S1; contract job with P1.T7.S1;
+# migrations job with P1.T5):
 #   gate 1 secret scan      -> secret-scan        REAL (gitleaks, diffs+history)
 #   gate 2 dependency audit -> dependency-audit   REAL (pnpm audit + Renovate)
 #   gate 3 SAST             -> sast               REAL (semgrep, .semgrep.yml)
@@ -19,6 +20,9 @@
 #   Spectral + breaking-change + changelog -> api-contract  REAL since P1.T7.S1
 #                              (Spectral → codegen drift → oasdiff vs base →
 #                              changelog; infrastructure/ci/api-contract/gate.sh)
+#   migrations (RULES.md §6) -> migrations   REAL since P1.T5 (throwaway Postgres
+#                              16 on loopback: up → up no-op → down all → up →
+#                              DB suite; infrastructure/ci/migrations/db-gate.sh)
 #   baseline lanes          -> lint-typecheck, tests   REAL since P1.T1.
 #
 # Every job in `ci-gates-complete`'s needs is now a real check. Nothing here
@@ -309,6 +313,26 @@ jobs:
       - name: Spectral → codegen drift → oasdiff breaking-change → changelog
         run: infrastructure/ci/api-contract/gate.sh "${{ steps.base.outputs.ref }}" "${{ github.sha }}"
 
+  # ──────────────────────────────── MIGRATIONS ────────────────────────────────
+  # The DB-free convention and design-fidelity specs run in `tests`; this job
+  # applies the SQL to a real Postgres (the compose image, by digest) and runs
+  # the DB suite: privileges, append-only ledger, balanced groups, partitions.
+  migrations:
+    name: 'Migrations — apply, revert, DB suite (RULES.md §6; P1.T5)'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable Corepack
+        run: corepack enable pnpm
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install (lockfile-only)
+        run: pnpm install --frozen-lockfile
+      - name: up → up (no-op) → down all → up → DB suite
+        run: infrastructure/ci/migrations/db-gate.sh
+
   # ────────────────────────── required status check ──────────────────────────
   ci-gates-complete:
     name: 'ci-gates-complete (required status aggregator)'
@@ -323,6 +347,7 @@ jobs:
       - headers-csp
       - iac-scan
       - api-contract
+      - migrations
     if: always()
     steps:
       - name: Verify every gate succeeded

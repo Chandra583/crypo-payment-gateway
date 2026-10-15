@@ -19,7 +19,7 @@ Definitive tree: [docs/adr/0015-repo-layout-frontend-backend.md](docs/adr/0015-r
 frontend/         Browser-facing Next.js apps: checkout, dashboard, admin
 backend/          Server-side NestJS deployables: api + the 9 workers (watchers, confirmator, sweeper, payout, signer, …)
 packages/         Shared libraries, never deployed alone: chain-adapter, ledger, shared, api-contract, auth, observability, config
-infrastructure/   How code is checked, built and deployed: ci/ today; terraform/ and docker/ arrive with P1.T3
+infrastructure/   How code is checked, built and deployed: ci/ (gate checkers), terraform/ (unapplied skeleton), docker/ (local compose)
 docs/             Repo docs (summarize-and-point), the frozen design package in docs/design/, ADRs, flow diagrams
 .github/          CI workflow (the six security gates + baseline lanes) and CODEOWNERS
 .claude/          Scoped agent rules (pointers into RULES.md) and project-local permissions
@@ -29,7 +29,7 @@ Each zone has its own README, and so does every workspace in it.
 
 Root files: `CLAUDE.md` + `RULES.md` (governance), `PHASES.md` (build plan / tracker), `.env.example` (placeholders only, grouped per service), `pnpm-workspace.yaml` / `turbo.json` / `package.json` (monorepo), `.semgrep.yml` / `.gitleaks.toml` / `renovate.json` (gate configs).
 
-Folders that arrive with later tasks (documented, not created yet): `backend/migrations/` (P1.T5), `tests/` (cross-cutting E2E, drills, load), `integrations/woocommerce/` (P6.T6).
+`backend/migrations/` holds the schema (P1.T5; not a service). Folders that arrive with later tasks (documented, not created yet): `tests/` (cross-cutting E2E, drills, load), `integrations/woocommerce/` (P6.T6).
 
 ## Where does new code go?
 
@@ -50,7 +50,7 @@ Node 22 LTS + pnpm via Corepack (pinned in `.nvmrc` / `package.json`; an out-of-
 nvm use                          # Node 22 from .nvmrc
 corepack enable pnpm             # pnpm version from package.json
 pnpm install --frozen-lockfile   # lockfile drift fails the build
-pnpm run build                   # turbo, all 20 workspaces
+pnpm run build                   # turbo, all 21 workspaces
 pnpm run test                    # vitest, all workspaces
 pnpm run lint                    # eslint
 pnpm run typecheck               # tsc --noEmit
@@ -59,6 +59,6 @@ pnpm run format:check            # prettier
 
 Work on one workspace with `pnpm --filter @gateway/<name> run <script>`, for example `pnpm --filter @gateway/checkout run dev`. Every service serves `GET /v1/health`.
 
-**CI is red on purpose.** The two baseline lanes (lint/typecheck, tests) are live, and five of the six security gates are implemented and fail closed on real findings (secret scan, dependency audit, SAST, bundle scan, headers/CSP). Gate 6 (IaC scan) is a fail-closed placeholder until P1.T3 lands `infrastructure/terraform/`, and the Spectral / OpenAPI / changelog job is one until P1.T7 lands `openapi.yaml`. So `ci-gates-complete` stays red until then. Never soften a gate to go green.
+**CI.** Every job in `ci-gates-complete`'s needs is a real check: the two baseline lanes (lint/typecheck, tests), the six security gates (secret scan, dependency audit, SAST, bundle scan, headers/CSP, IaC scan), the API contract job (Spectral, breaking-change, changelog) and, since P1.T5, the `migrations` job (apply, revert, re-apply, DB suite on a throwaway Postgres 16). Never soften a gate to go green.
 
 The original `gateway-design/` and `cryptrum/` source trees were removed in the post-approval curation of 2026-10-07 (R-1; operator-approved) — `docs/design/` is the copy of record, and everything removed is recoverable from git history (see `docs/INITIAL_AUDIT.md` §8).

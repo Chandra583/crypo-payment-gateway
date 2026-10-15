@@ -15,13 +15,15 @@ Server-side NestJS deployables: the public API plus the long-running workers. Ea
 | [`pricing/`](pricing/README.md) | `@gateway/pricing` | Fiat quotes | 3017 |
 | [`signer/`](signer/README.md) | `@gateway/signer` | **Isolated** signing service — the sole key custodian | 3018 |
 
-Ports are the local defaults in each `src/main.ts`; deployments inject `PORT`/`HOST`. Today every workspace is a health-endpoint-only skeleton.
+Ports are the local defaults in each `src/main.ts`; deployments inject `PORT`/`HOST`. Today every service is a health-endpoint-only skeleton.
+
+[`migrations/`](migrations/README.md) (`@gateway/migrations`, P1.T5) is not a service: it holds the schema (node-pg-migrate over raw SQL) and is run as a reviewed release step, never deployed. Every path under it needs the named human reviewer in `.github/CODEOWNERS` (RULES.md §6.10).
 
 **`signer/` is special:** every path under it needs the named human reviewer in `.github/CODEOWNERS`, and so does any change to its dependencies (`docs/DEPENDENCY_POLICY.md`). Read [`signer/README.md`](signer/README.md) before touching it.
 
 ## What belongs here
 
-Code that runs as a server process or owns server data — including `backend/migrations/` when P1.T5 lands it. Browser UI goes in `frontend/`; code more than one workspace imports goes in `packages/`. A backend workspace never depends on a frontend workspace — CI blocks it ([ADR-0015](../docs/adr/0015-repo-layout-frontend-backend.md)).
+Code that runs as a server process or owns server data — including `backend/migrations/` (landed with P1.T5). Browser UI goes in `frontend/`; code more than one workspace imports goes in `packages/`. A backend workspace never depends on a frontend workspace — CI blocks it ([ADR-0015](../docs/adr/0015-repo-layout-frontend-backend.md)).
 
 ## Run and test
 
