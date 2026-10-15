@@ -81,6 +81,7 @@ export const MIGRATION_FILES = [
   '004_events_outbox.sql',
   '005_ledger_hardening.sql',
   '006_chain_policy.sql',
+  '007_chain_catalog.sql',
 ] as const;
 
 export type MigrationFile = (typeof MIGRATION_FILES)[number];
@@ -94,7 +95,15 @@ export const ALTERS: Readonly<Partial<Record<MigrationFile, readonly string[]>>>
   '005_ledger_hardening.sql': ['ledger_entries'],
   // The composite key target for chain_policy's asset-on-chain foreign key (GD-81).
   '006_chain_policy.sql': ['assets'],
+  // The reviewed catalog's rows (P1.T8.S1, GD-10): data only, generated from @gateway/config.
+  '007_chain_catalog.sql': ['chains', 'assets', 'chain_policy'],
 };
+
+/**
+ * Tables a migration may write rows into (INSERT of literal VALUES; its Down
+ * DELETEs them). Only reference data the catalog owns; money tables never.
+ */
+export const DATA_TABLES = ['chains', 'assets', 'chain_policy'] as const;
 
 /**
  * app_rw privilege classes (operator decision 2026-10-14; R and the

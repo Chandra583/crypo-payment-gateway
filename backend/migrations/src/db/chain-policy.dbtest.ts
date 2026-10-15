@@ -44,6 +44,18 @@ async function moreCatalog(): Promise<void> {
   );
 }
 
+/**
+ * Each test runs in a rolled-back transaction that first clears chain_policy:
+ * migration 007 loads the catalog's rows, and these tests probe the table's
+ * own constraints from empty.
+ */
+async function emptyPolicy(fn: () => Promise<void>): Promise<void> {
+  await inRolledBackTxn(c, async () => {
+    await c.query('DELETE FROM chain_policy');
+    await fn();
+  });
+}
+
 /** Runs one statement under a savepoint: its SQLSTATE, or 'ok'. The transaction stays usable. */
 async function attempt(sql: string, params: unknown[]): Promise<string> {
   await c.query('SAVEPOINT attempt');
@@ -73,7 +85,7 @@ const insert = (
 
 describe('chain_policy (04-lld §2.11, P-07; GD-81)', () => {
   it('one chain-wide row and one row per asset per chain', async () => {
-    await inRolledBackTxn(c, async () => {
+    await emptyPolicy(async () => {
       await moreCatalog();
       expect(await insert(CHAIN, null, '1000')).toBe('ok');
       expect(await insert(CHAIN, TOKEN, '10000')).toBe('ok');
@@ -86,7 +98,7 @@ describe('chain_policy (04-lld §2.11, P-07; GD-81)', () => {
   });
 
   it("an asset row must be on the row's own chain", async () => {
-    await inRolledBackTxn(c, async () => {
+    await emptyPolicy(async () => {
       await moreCatalog();
       expect(await insert(OTHER_CHAIN, TOKEN, '1')).toBe('23503');
       expect(await insert(CHAIN, OTHER_ASSET, '1')).toBe('23503');
@@ -96,7 +108,7 @@ describe('chain_policy (04-lld §2.11, P-07; GD-81)', () => {
   });
 
   it('every limit is in range; NaN is refused; the bounds themselves are accepted', async () => {
-    await inRolledBackTxn(c, async () => {
+    await emptyPolicy(async () => {
       expect(await insert(CHAIN, null, '-1')).toBe('23514');
       expect(await insert(CHAIN, null, 'NaN')).toBe('23514');
       expect(await insert(CHAIN, null, '1', '-1')).toBe('23514');
@@ -121,7 +133,7 @@ describe('chain_policy (04-lld §2.11, P-07; GD-81)', () => {
     // The type rounds half away from zero, so no CHECK can refuse '1.5': the
     // catalog loader (P1.T8) must accept integer strings only, as the ledger
     // library does for amounts.
-    await inRolledBackTxn(c, async () => {
+    await emptyPolicy(async () => {
       expect(await insert(CHAIN, null, '1.5')).toBe('ok');
       const r = await c.query<{ d: string }>(
         'SELECT dust_floor_base_units::text AS d FROM chain_policy WHERE chain_id = $1',
@@ -132,7 +144,7 @@ describe('chain_policy (04-lld §2.11, P-07; GD-81)', () => {
   });
 
   it('assets and chains a policy names cannot be deleted', async () => {
-    await inRolledBackTxn(c, async () => {
+    await emptyPolicy(async () => {
       await moreCatalog();
       expect(await insert(CHAIN, TOKEN, '1')).toBe('ok');
       expect(await attempt('DELETE FROM assets WHERE id = $1', [TOKEN])).toBe('23503');
@@ -141,7 +153,7 @@ describe('chain_policy (04-lld §2.11, P-07; GD-81)', () => {
   });
 
   it('updated_at moves on update', async () => {
-    await inRolledBackTxn(c, async () => {
+    await emptyPolicy(async () => {
       expect(await insert(CHAIN, null, '7')).toBe('ok');
       const before = await c.query<{ t: Date }>(
         'SELECT updated_at AS t FROM chain_policy WHERE chain_id = $1 AND asset_id IS NULL',

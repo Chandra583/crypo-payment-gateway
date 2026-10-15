@@ -70,6 +70,11 @@ const ADDITIONS: readonly (readonly [RegExp, string])[] = [
     /^SELECT ensure_monthly_partitions\('(chain_txs|webhook_deliveries)'\)$/,
     'the partition window (§2.9)',
   ],
+  // Migration 007 (P1.T8.S1): reference data, generated and checked by catalog.spec.ts.
+  [
+    /^INSERT INTO (chains|assets|chain_policy) \(/,
+    'GD-10 catalog rows, equal to @gateway/config (catalog.spec.ts)',
+  ],
   // Migration 006 (P1.T5.S3, operator rulings 2026-10-15, GD-81).
   [
     /^CREATE UNIQUE INDEX assets_id_chain_uq ON assets \(id, chain_id\)$/,
