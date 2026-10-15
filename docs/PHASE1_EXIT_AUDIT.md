@@ -22,7 +22,7 @@ Walks PHASES.md §3 (Phase 1) task by task and criterion by criterion, with the 
 
 | Criterion | State | Evidence |
 |---|---|---|
-| CI fully blocking on a deliberately-bad PR (secret, unbalanced posting, breaking spec change each rejected; RULES.md §8.11) | **PASS (rejection) / BLOCKED ("blocking", GD-84)** | Three throwaway PRs, closed unmerged: **#14** planted fake phrase → Gate 1 failed (`gateway-seed-or-mnemonic-phrase`, run 38698956314); **#15** R1 one minor unit short → the migrations job failed (`LedgerError: unbalanced: … debits ≠ credits`, run 38698960660); **#16** `GET /v1/rates` removed with types and CHANGELOG updated → the API-contract job failed at oasdiff (`api-path-removed-without-deprecation`, run 38699535628; a first run had stopped earlier at Spectral on the orphaned `Rate` schemas, so the proof was redone until oasdiff decided), and the contract spec's operation floor failed too. Every job rejected its change; but a red run can still be merged until GD-84 makes `ci-gates-complete` required |
+| CI fully blocking on a deliberately-bad PR (secret, unbalanced posting, breaking spec change each rejected; RULES.md §8.11) | **PASS** (rejection proven; merge enforcement waived by the operator, GD-84) | Three throwaway PRs, closed unmerged: **#14** planted fake phrase → Gate 1 failed (`gateway-seed-or-mnemonic-phrase`, run 38698956314); **#15** R1 one minor unit short → the migrations job failed (`LedgerError: unbalanced: … debits ≠ credits`, run 38698960660); **#16** `GET /v1/rates` removed with types and CHANGELOG updated → the API-contract job failed at oasdiff (`api-path-removed-without-deprecation`, run 38699535628; a first run had stopped earlier at Spectral on the orphaned `Rate` schemas, so the proof was redone until oasdiff decided), and the contract spec's operation floor failed too. Every job rejected its change; but a red run can still be merged until GD-84 makes `ci-gates-complete` required |
 | Migrations 001–004 apply + rollback-in-expand cleanly on compose PG16 | PASS | `db-gate.sh` on the compose image (same digest, `drift.spec.ts`): up → up no-op → down all → up; CI `migrations` job green on #8–#12 |
 | P1.T6.S2 and P1.T7.S2 suites green | PASS | ledger DB suite 34/34 in CI (#9–#12); HMAC vectors both ways + golden pairs (#7) |
 | Idempotency-store replay test green (DoD 5 API half) | PASS | `packages/auth` idempotency spec: same key + fingerprint ⇒ stored response + `Idempotency-Replayed`; different fingerprint ⇒ 409 (in-memory store implementing the contract; the Postgres store arrives with `api`) |
@@ -36,7 +36,7 @@ Walks PHASES.md §3 (Phase 1) task by task and criterion by criterion, with the 
 ## Blockers to Phase 1 exit (all the operator's)
 
 1. ~~Merge #5 → #13~~ done 2026-10-15. A.0-2 sign-offs remain: node-pg-migrate + pg (P1.T5), the OpenAPI toolchain (P1.T7); the four-eyes check on the signer rules (P1.T3.S1).
-2. **GD-84:** make `ci-gates-complete` a required check — GitHub plan upgrade (Pro/Team) or an equivalent the operator rules.
+2. ~~GD-84~~ ruled 2026-10-15: risk accepted (merges are not technically blocked on red); revisit before the first production deploy, which RULES.md §12.12 forbids on red.
 3. ~~The three deliberately-bad PRs~~ done 2026-10-15 (#14–#16, all rejected).
 4. GD-05 vendor contracts (P1.T9; also Phase 2 entry).
 5. P1.T3.S2: the AWS account / OIDC role decision.
