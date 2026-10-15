@@ -64,20 +64,20 @@ Asset ids follow the 04-lld §2.2 pattern `asset_<symbol>_<chain>` (`^asset_[a-z
 
 ## As loaded (P1.T8.S1, migration 007)
 
-The confirmed list lives as data in `packages/config/src/catalog.ts` and reaches the database through `backend/migrations/sql/007_chain_catalog.sql`, generated from it (`pnpm --filter @gateway/migrations run gen:catalog`; `catalog.spec.ts` requires the file to equal the rendering). Asset ids are `asset_<symbol>_<chain>`; EVM addresses are lower-case (Q4).
+The confirmed list lives as data in `packages/config/src/catalog.ts` and reaches the database through `backend/migrations/sql/007_chain_catalog.sql`, generated from it. 007 is **frozen** (its hash is pinned in `manifest.ts` `FROZEN_FILES`): a later catalog change ships as a new forward migration, and the DB gate's step 4 proves the loaded tables equal the catalog, whole, before any test writes. Asset ids are `asset_<symbol>_<chain>`; EVM addresses are lower-case (Q4).
 
 **chain_policy** (operator ruling 2026-10-15: dust ≈ $0.01 rounded down to a power of ten; 02-lld §6.4 min-sweep and fee gate; §4.1 tier):
 
 | Scope | Dust floor (base units) | Min-sweep | Fee gate | High-value tier |
 |---|---|---|---|---|
-| chain-wide, ETH chains (ethereum, arbitrum, optimism, base + testnets) | 10¹² wei (≈ $0.003 at ETH ≈ $3 000) | $25 ethereum, $1 L2s | 10 % | $50 000 |
-| chain-wide, bsc / bsc-testnet | 10¹³ (BNB ≈ $650 → ≈ $0.0065) | $1 | 10 % | $50 000 |
-| chain-wide, polygon / polygon-amoy | 10¹⁶ (POL ≈ $0.25 → ≈ $0.0025) | $1 | 10 % | $50 000 |
-| chain-wide, tron / tron-nile | 10⁴ sun (TRX ≈ $0.25 → ≈ $0.0025) | $2 | 10 % | $50 000 |
+| chain-wide, ETH chains (ethereum, arbitrum, optimism, base + testnets) | 10¹² wei (≈ $0.0024 at ETH ≈ $2 360) | $25 ethereum, $1 L2s | 10 % | $50 000 |
+| chain-wide, bsc / bsc-testnet | 10¹³ (BNB ≈ $716 → ≈ $0.0072) | $1 | 10 % | $50 000 |
+| chain-wide, polygon / polygon-amoy | 10¹⁷ (POL ≈ $0.093 → ≈ $0.0093) | $1 | 10 % | $50 000 |
+| chain-wide, tron / tron-nile | 10⁴ sun (TRX ≈ $0.33 → ≈ $0.0033) | $2 | 10 % | $50 000 |
 | each 6-decimal stablecoin | 10⁴ ($0.01) | the chain's | 10 % | — (chain-wide only, GD-81 vii) |
 | each BSC stablecoin (18 decimals) | 10¹⁶ ($0.01) | $1 | 10 % | — |
 
-Native floors depend on the coin's price at drafting (assumed above); GD-83 tracks recalibration.
+Native floors use the prices the P1.T8 verifier read on 2026-10-15 (above); the draft had assumed POL ≈ $0.25 and set 10¹⁶, corrected to 10¹⁷. GD-83 tracks recalibration.
 
 **Explorer cross-check, 2026-10-15** (RULES.md §3.9: explorers as dev-only cross-checks; chain ids and native decimals from the chainid.network registry, response sha256[:16] `8c3fa76b474195e8`). The automated check through `chain-adapter` waits for RPC vendors (P1.T9, GD-05; GD-83):
 
