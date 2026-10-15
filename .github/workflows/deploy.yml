@@ -1,0 +1,134 @@
+# Deploy — P1.T3.S2 skeleton: GitHub Actions + OIDC, no long-lived cloud keys
+# (02-bootstrap §35; RULES.md §12). infrastructure/ci/deploy/README.md has the
+# AWS-side role this expects and what each lane does.
+#
+# Off until configured: a lane runs only when the operator has created the
+# deploy role and set its repo variable (AWS_DEPLOY_ROLE_ARN_DEV / _SANDBOX)
+# and AWS_REGION. Nothing here is triggered by an agent (RULES.md §12.7): it
+# runs only on a human's workflow_dispatch, from `main`.
+#
+# Lanes are STUBS: they prove the OIDC exchange (sts get-caller-identity) and
+# print what they will do; building images, pushing to ECR and updating ECS
+# arrive with the services (P2+). The prod lane refuses until the release gates
+# exist (RULES.md §12.8–§12.11; 03-graph §53).
+#
+# No third-party action is used: the OIDC token is exchanged with the AWS CLI
+# preinstalled on the runner, so nothing new is adopted (A.0-2).
+
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [dev, sandbox, prod]
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  preconditions:
+    name: Refuse anything but a green commit on main (RULES.md §12.12)
+    runs-on: ubuntu-latest
+    permissions:
+      checks: read
+    steps:
+      - name: From main, with ci-gates-complete green on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          TARGET: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::deploys run from main only, not $REF"
+            exit 1
+          fi
+          if [ "$TARGET" = "prod" ]; then
+            echo "::error::the prod lane is not wired: production deploys wait for the release gates (RULES.md §12.8–§12.11)"
+            exit 1
+          fi
+          # GitHub cannot require this check on this repo's plan (GD-84), so the
+          # pipeline enforces it: no deploy of a commit whose gates are not green.
+          conclusion="$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.name | startswith("ci-gates-complete"))] | sort_by(.completed_at) | last | .conclusion // "missing"')"
+          echo "ci-gates-complete on $SHA: $conclusion"
+          if [ "$conclusion" != "success" ]; then
+            echo "::error::refusing to deploy: ci-gates-complete is '$conclusion' on $SHA"
+            exit 1
+          fi
+
+  aws-identity:
+    name: Assume the deploy role by OIDC (short-lived, no stored keys)
+    needs: preconditions
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      TARGET: ${{ inputs.environment }}
+      ROLE_ARN_DEV: ${{ vars.AWS_DEPLOY_ROLE_ARN_DEV }}
+      ROLE_ARN_SANDBOX: ${{ vars.AWS_DEPLOY_ROLE_ARN_SANDBOX }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - name: Exchange the GitHub OIDC token for 15-minute AWS credentials
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            dev) role="$ROLE_ARN_DEV" ;;
+            sandbox) role="$ROLE_ARN_SANDBOX" ;;
+            *) echo "::error::no lane for $TARGET"; exit 1 ;;
+          esac
+          if [ -z "$role" ] || [ -z "$AWS_REGION" ]; then
+            echo "::error::lane not configured: set the repo variables AWS_DEPLOY_ROLE_ARN_${TARGET^^} and AWS_REGION (infrastructure/ci/deploy/README.md)"
+            exit 1
+          fi
+          token="$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)"
+          echo "::add-mask::$token"
+          creds="$(aws sts assume-role-with-web-identity --role-arn "$role" \
+            --role-session-name "gh-deploy-$GITHUB_RUN_ID" --web-identity-token "$token" \
+            --duration-seconds 900 --query Credentials --output json)"
+          AWS_ACCESS_KEY_ID="$(jq -r .AccessKeyId <<<"$creds")"
+          AWS_SECRET_ACCESS_KEY="$(jq -r .SecretAccessKey <<<"$creds")"
+          AWS_SESSION_TOKEN="$(jq -r .SessionToken <<<"$creds")"
+          echo "::add-mask::$AWS_ACCESS_KEY_ID"
+          echo "::add-mask::$AWS_SECRET_ACCESS_KEY"
+          echo "::add-mask::$AWS_SESSION_TOKEN"
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          # The credentials live only inside this step; nothing is written to
+          # GITHUB_ENV or passed to another job.
+          aws sts get-caller-identity --query Arn --output text
+
+  build-and-push:
+    name: Build images and push to ECR (stub)
+    needs: aws-identity
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Stub
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          echo "stub: build each service image from this commit and push it to the $TARGET ECR repositories (P2+)."
+
+  deploy-ecs:
+    name: Update the ECS services (stub)
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Stub
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          echo "stub: register task definitions with the new image digests and update the $TARGET ECS services."
+          echo "The signer is deployed by its own reviewed procedure (02-lld §9.6), never by this lane."
