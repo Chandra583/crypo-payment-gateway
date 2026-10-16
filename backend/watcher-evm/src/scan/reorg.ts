@@ -35,7 +35,13 @@ export async function findForkPoint(
     const theirs = await vendorBlock(k);
     if (theirs.number !== k)
       throw new RangeInconsistent(`asked for block ${k}, got ${theirs.number}`);
-    if (theirs.hash === mine.hash) return mine;
+    if (theirs.hash === mine.hash) {
+      // Agreeing at the very block the caller saw disagree is an inconsistent
+      // answer, not a fork: rescan rather than rewind nothing (verifier V7).
+      if (k === from)
+        throw new RangeInconsistent(`the vendor agrees at block ${k}: no fork to walk to`);
+      return mine;
+    }
   }
   throw new ChainHalted(
     `fork below finalized ${finalized.number}: the vendor disagrees with the finalized block`,

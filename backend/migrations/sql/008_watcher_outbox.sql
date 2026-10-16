@@ -37,7 +37,7 @@ CREATE TABLE chain_events (
   orphaned_by  TEXT REFERENCES chain_events(id) ON DELETE RESTRICT,
   observed_at  timestamptz NOT NULL DEFAULT now(),
   relayed_at   timestamptz,
-  CONSTRAINT chain_events_payload_matches CHECK (payload->>'event_id' = id AND payload->>'kind' = kind AND payload->>'chain' = chain AND payload->>'dedupe_key' = dedupe_key),
+  CONSTRAINT chain_events_payload_matches CHECK (jsonb_typeof(payload) = 'object' AND (payload->>'event_id') IS NOT DISTINCT FROM id AND (payload->>'kind') IS NOT DISTINCT FROM kind AND (payload->>'chain') IS NOT DISTINCT FROM chain AND (payload->>'dedupe_key') IS NOT DISTINCT FROM dedupe_key AND (block_number::text) IS NOT DISTINCT FROM (CASE WHEN kind = 'reorg_detected' THEN payload->'fork_point'->>'number' ELSE payload->'block'->>'number' END)),
   CONSTRAINT chain_events_transfer_has_block CHECK (kind <> 'transfer_detected' OR block_number IS NOT NULL),
   CONSTRAINT chain_events_only_transfers_orphan CHECK (orphaned_by IS NULL OR kind = 'transfer_detected')
 );
@@ -47,6 +47,35 @@ CREATE INDEX chain_events_block_ix ON chain_events (chain, block_number)
   WHERE kind = 'transfer_detected' AND orphaned_by IS NULL;
 CREATE INDEX chain_events_unrelayed_ix ON chain_events (observed_at)
   WHERE relayed_at IS NULL;
+-- An outbox row is the record of what was observed: app_rw may change only
+-- the reorg mark (once, and only to a reorg_detected event on the same chain)
+-- and the relay stamp (verifier V5; a column grant would do the first half,
+-- but the gate keeps grants table-level).
+CREATE FUNCTION chain_events_guard() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = public, pg_temp
+AS $fn$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR NEW.chain IS DISTINCT FROM OLD.chain
+     OR NEW.kind IS DISTINCT FROM OLD.kind OR NEW.dedupe_key IS DISTINCT FROM OLD.dedupe_key
+     OR NEW.block_number IS DISTINCT FROM OLD.block_number OR NEW.payload IS DISTINCT FROM OLD.payload
+     OR NEW.observed_at IS DISTINCT FROM OLD.observed_at THEN
+    RAISE EXCEPTION 'chain_events: only orphaned_by and relayed_at may change (%)', OLD.id;
+  END IF;
+  IF NEW.orphaned_by IS DISTINCT FROM OLD.orphaned_by THEN
+    IF OLD.orphaned_by IS NOT NULL THEN
+      RAISE EXCEPTION 'chain_events: % is already orphaned', OLD.id;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM chain_events r
+                    WHERE r.id = NEW.orphaned_by AND r.kind = 'reorg_detected' AND r.chain = NEW.chain) THEN
+      RAISE EXCEPTION 'chain_events: % may only be orphaned by a reorg_detected event on its chain', OLD.id;
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+CREATE TRIGGER chain_events_guard BEFORE UPDATE ON chain_events
+  FOR EACH ROW EXECUTE FUNCTION chain_events_guard();
 COMMENT ON COLUMN chain_events.dedupe_key IS
   'Transfers: the frozen 02-lld §2.5 key, unique among rows no reorg has orphaned (exactly-once recording per canonical branch). Other kinds: their P-03 job id, not unique.';
 
@@ -71,3 +100,4 @@ END
 $guard$;
 DROP TABLE chain_events;
 DROP TABLE chain_recent_blocks;
+DROP FUNCTION chain_events_guard();

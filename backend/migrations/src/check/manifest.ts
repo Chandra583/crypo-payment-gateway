@@ -87,7 +87,7 @@ export const REGISTRY_ADDITIONS: Readonly<Record<string, { ruling: string; pin: 
   chain_events: {
     ruling:
       'GD-69 (a), operator ruling 2026-10-16: the watcher outbox 02-lld §2.5 puts the unique dedupe index on',
-    pin: '7c7d96ba474fd5e7',
+    pin: 'eca95f409aa53150',
   },
 };
 
@@ -278,6 +278,8 @@ export const FUNCTIONS = [
   'ensure_monthly_partitions',
   'assert_group_balanced',
   'assert_leg_matches_account',
+  // 008: what app_rw may change on a chain_events row (verifier V5).
+  'chain_events_guard',
 ] as const;
 
 export const PINNED_SEARCH_PATH = 'public, pg_temp';
@@ -299,6 +301,7 @@ export const PINNED_STATEMENTS: Readonly<Record<string, string>> = {
   ensure_monthly_partitions: '4c9523d116bd0efa',
   assert_group_balanced: '2c362941e7f81171',
   assert_leg_matches_account: 'df16b53f5e99d09b',
+  chain_events_guard: '0b48f46be2936f50',
 };
 
 /**

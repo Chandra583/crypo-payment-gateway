@@ -482,3 +482,113 @@ class HookedDb implements Db {
     };
   }
 }
+
+describe('verifier round (2026-10-16): regressions', () => {
+  it('V1: a reorg under a pending backfill is still processed, and the transfer is recorded', async () => {
+    const w = await fx.world();
+    await w.watch(w.next());
+    await w.drain(); // bootstrap
+    w.fake.mine(5);
+    await w.drain();
+    const x = w.next();
+    const watchFrom = w.fake.head;
+    const tx = w.send(x, 7n);
+    w.fake.mine(2);
+    await w.drain(); // X is not watched at all yet: committed without it
+    // X is activated afterwards with a watch_from_block below the cursor (late activation),
+    // and a reorg replaces the block its payment was in before the backfill runs.
+    await w.watch(x, watchFrom);
+    w.fake.reorg(2, { salt: 'v1' });
+    w.clock.advance(60_001);
+    await w.drain();
+    const t = live(await w.events('transfer_detected'));
+    expect(t.map((r) => (r.payload as { tx: { hash: string } }).tx.hash)).toEqual([tx]);
+    expect((await w.store.readCursor())?.lastScanned.number).toBe(w.fake.head);
+  });
+
+  it('V1: a failover to a vendor on another branch is handled while a backfill is pending', async () => {
+    const w = await fx.world({ cloneForB: true, rangeDefault: 2n });
+    w.fake.mine(30);
+    w.fakeB.mine(30);
+    await w.drain(); // bootstrap at finalized
+    await w.watch(w.next(), 1n);
+    w.clock.advance(60_001);
+    await w.watcher.step(); // loads X: a long backfill is now pending
+    expect(w.watcher.pendingBackfills).toBe(1);
+    w.fakeB.reorg(2, { salt: 'v1b' });
+    await failOver(w);
+    const r = await w.watcher.step();
+    expect(r.kind).toBe('reorg');
+  });
+
+  it('V2: a replica whose watch set predates an activation cannot commit past it', async () => {
+    const w = await fx.world();
+    await w.watch(w.next());
+    await w.drain(); // R1 has loaded its watch set
+    w.fake.mine(3);
+    await w.drain();
+    const x = w.next();
+    await w.watch(x, w.fake.head);
+    // R2 (fresh) sees X and backfills its window: nothing there yet.
+    const r2 = new Watcher({ ...depsOf(w), store: new WatcherStore(app, CHAIN, 512) });
+    await r2.step();
+    w.send(x, 5n);
+    w.fake.mine(2);
+    // R1's set is under 60 s old and lacks X: its commit is refused, then it reloads.
+    expect(await w.watcher.step()).toEqual({ kind: 'watch-set-stale' });
+    await w.drain();
+    expect(await w.events('transfer_detected')).toHaveLength(1);
+  });
+
+  it('V3: a long backfill on flaky vendors progresses; the main scan is never starved', async () => {
+    const w = await fx.world({ rangeDefault: 4n });
+    await w.watch(w.next());
+    w.fake.mine(20);
+    const x = w.next();
+    w.send(x, 9n); // block 21, before X is watched
+    w.fake.mine(150);
+    await w.drain();
+    await w.watch(x, 10n);
+    w.clock.advance(60_001);
+    w.a.inner.faults.failEvery(40, 'error');
+    w.b.inner.faults.failEvery(40, 'error');
+    const kinds = new Set<string>();
+    for (let i = 0; i < 400 && (w.watcher.pendingBackfills > 0 || (await gap(w)) > 0n); i += 1) {
+      kinds.add((await w.watcher.step()).kind);
+      if (i % 10 === 0) w.fake.mine(1); // the chain keeps moving
+    }
+    expect(w.watcher.pendingBackfills).toBe(0);
+    expect(await gap(w)).toBe(0n);
+    expect(live(await w.events('transfer_detected'))).toHaveLength(1);
+    expect(kinds.has('vendor-error') || kinds.has('aborted')).toBe(true);
+  });
+
+  it('V4: finalized advances only to a verified tag inside the scanned range', async () => {
+    const w = await fx.world({ rangeDefault: 2n });
+    await w.watch(w.next());
+    await w.drain();
+    const start = await w.store.readCursor();
+    w.fake.mine(20); // the vendor's finalized tag is now far above the next range
+    const r = await w.watcher.step();
+    expect(r).toMatchObject({ kind: 'advanced' });
+    const after = await w.store.readCursor();
+    expect(after?.finalized).toEqual(start?.finalized);
+    await w.drain();
+    const end = await w.store.readCursor();
+    expect(end?.finalized.number).toBe(w.fake.finalized);
+    expect(end?.finalized.hash).toBe(w.fake.block(w.fake.finalized)?.ref.hash);
+  });
+
+  it('V8: watched addresses late activation cannot cover are surfaced', async () => {
+    const w = await fx.world();
+    const id = await w.watch(w.next(), null);
+    await w.drain();
+    expect(w.watcher.skippedBackfills).toContain(id);
+  });
+});
+
+/** Blocks between the cursor and the head. */
+async function gap(w: World): Promise<bigint> {
+  const c = await w.store.readCursor();
+  return w.fake.head - (c?.lastScanned.number ?? 0n);
+}

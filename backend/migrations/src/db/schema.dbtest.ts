@@ -474,31 +474,34 @@ describe('GD-69 (characterisation): chain_txs_event_uq includes observed_at, so 
 });
 
 describe('chain_events: the watcher outbox (008, GD-69 (a))', () => {
-  /** A minimal §2.6-shaped row; the payload carries the four columns the CHECK ties it to. */
+  /** A minimal §2.6-shaped row: the payload carries what the CHECK ties it to. */
   function row(kind: string, dedupeKey: string, blockNumber: number | null) {
     const id = newId('events');
+    const at = blockNumber === null ? undefined : { number: String(blockNumber) };
     const payload = JSON.stringify({
       v: 1,
       event_id: id,
       kind,
       chain: CHAIN,
       dedupe_key: dedupeKey,
+      ...(kind === 'reorg_detected' ? { fork_point: at } : { block: at }),
     });
     return { id, args: [id, CHAIN, kind, dedupeKey, blockNumber, payload] as unknown[] };
   }
   const INSERT = `INSERT INTO chain_events (id, chain, kind, dedupe_key, block_number, payload)
                   VALUES ($1, $2, $3, $4, $5, $6::jsonb)`;
+  const key = (suffix: string) => `${CHAIN}:0x${newUlid().toLowerCase()}:${suffix}`;
 
   it('a transfer key is recorded once; the duplicate is refused (23505) and ON CONFLICT absorbs it', async () => {
     await asAppRwRolledBack(c, async () => {
-      const key = `${CHAIN}:0x${newUlid().toLowerCase()}:3`;
-      await c.query(INSERT, row('transfer_detected', key, 10).args);
+      const k = key('3');
+      await c.query(INSERT, row('transfer_detected', k, 10).args);
       await c.query('SAVEPOINT dup');
-      expect(await sqlState(c.query(INSERT, row('transfer_detected', key, 10).args))).toBe('23505');
+      expect(await sqlState(c.query(INSERT, row('transfer_detected', k, 10).args))).toBe('23505');
       await c.query('ROLLBACK TO SAVEPOINT dup');
       const absorbed = await c.query(
         `${INSERT} ON CONFLICT (dedupe_key) WHERE kind = 'transfer_detected' AND orphaned_by IS NULL DO NOTHING`,
-        row('transfer_detected', key, 11).args,
+        row('transfer_detected', k, 11).args,
       );
       expect(absorbed.rowCount).toBe(0);
     });
@@ -506,16 +509,16 @@ describe('chain_events: the watcher outbox (008, GD-69 (a))', () => {
 
   it('a transfer orphaned by a reorg leaves the index, so its re-inclusion is recorded again', async () => {
     await asAppRwRolledBack(c, async () => {
-      const key = `${CHAIN}:0x${newUlid().toLowerCase()}:0`;
-      const first = row('transfer_detected', key, 20);
+      const k = key('0');
+      const first = row('transfer_detected', k, 20);
       await c.query(INSERT, first.args);
       const reorg = row('reorg_detected', `${CHAIN}:reorg:0x${newUlid().toLowerCase()}`, 19);
       await c.query(INSERT, reorg.args);
       await c.query('UPDATE chain_events SET orphaned_by = $1 WHERE id = $2', [reorg.id, first.id]);
-      await c.query(INSERT, row('transfer_detected', key, 21).args);
+      await c.query(INSERT, row('transfer_detected', k, 21).args);
       const n = await c.query<{ n: string }>(
         'SELECT count(*)::text AS n FROM chain_events WHERE dedupe_key = $1',
-        [key],
+        [k],
       );
       expect(n.rows[0]?.n).toBe('2');
     });
@@ -523,58 +526,92 @@ describe('chain_events: the watcher outbox (008, GD-69 (a))', () => {
 
   it('cursor and reorg rows are not deduped (their key is a job id)', async () => {
     await asAppRwRolledBack(c, async () => {
-      const key = `${CHAIN}:cursor:${Date.now()}`;
-      await c.query(INSERT, row('cursor_advanced', key, null).args);
-      await c.query(INSERT, row('cursor_advanced', key, null).args);
+      const k = `${CHAIN}:cursor:${Date.now()}`;
+      await c.query(INSERT, row('cursor_advanced', k, 7).args);
+      await c.query(INSERT, row('cursor_advanced', k, 7).args);
     });
   });
 
-  it('refuses a payload that disagrees with its row, a transfer with no block, an unknown kind, a non-evt id', async () => {
+  it('the payload must be an object agreeing with its row: id, kind, chain, key and block (verifier V5)', async () => {
     await asAppRwRolledBack(c, async () => {
-      const r = row('transfer_detected', `${CHAIN}:0xaa:1`, 5);
-      const lying = [...r.args];
-      lying[5] = JSON.stringify({
-        event_id: r.id,
-        kind: 'transfer_detected',
-        chain: CHAIN,
-        dedupe_key: 'other',
-      });
-      await c.query('SAVEPOINT a');
-      expect(await sqlState(c.query(INSERT, lying))).toBe('23514');
-      await c.query('ROLLBACK TO SAVEPOINT a');
-      expect(
-        await sqlState(c.query(INSERT, row('transfer_detected', `${CHAIN}:0xaa:2`, null).args)),
-      ).toBe('23514');
-      await c.query('ROLLBACK TO SAVEPOINT a');
-      expect(await sqlState(c.query(INSERT, row('payment.detected', 'k', 1).args))).toBe('23514');
-      await c.query('ROLLBACK TO SAVEPOINT a');
+      const refused = async (args: unknown[]): Promise<void> => {
+        await c.query('SAVEPOINT a');
+        expect(await sqlState(c.query(INSERT, args))).toBe('23514');
+        await c.query('ROLLBACK TO SAVEPOINT a');
+      };
+      const r = row('transfer_detected', key('1'), 5);
+      for (const payload of [
+        '{}',
+        '[1, 2]',
+        JSON.stringify({
+          event_id: r.id,
+          kind: 'transfer_detected',
+          chain: CHAIN,
+          dedupe_key: 'other',
+          block: { number: '5' },
+        }),
+        JSON.stringify({
+          event_id: r.id,
+          kind: 'transfer_detected',
+          chain: CHAIN,
+          dedupe_key: r.args[3],
+          block: { number: '999' },
+        }),
+        JSON.stringify({
+          event_id: r.id,
+          kind: 'transfer_detected',
+          chain: CHAIN,
+          dedupe_key: r.args[3],
+        }),
+      ]) {
+        const args = [...r.args];
+        args[5] = payload;
+        await refused(args);
+      }
+      await refused(row('transfer_detected', key('2'), null).args);
+      await refused(row('payment.detected', 'k', 1).args);
       const wrongId = row('cursor_advanced', `${CHAIN}:cursor:1`, null);
       wrongId.args[0] = newId('chain_txs');
-      expect(await sqlState(c.query(INSERT, wrongId.args))).toBe('23514');
+      await refused(wrongId.args);
+      await c.query(INSERT, r.args);
     });
   });
 
-  it('only a transfer can be orphaned, and only by an existing event', async () => {
+  it('app_rw may change only orphaned_by (once, to a reorg on the chain) and relayed_at (verifier V5)', async () => {
     await asAppRwRolledBack(c, async () => {
-      const cursor = row('cursor_advanced', `${CHAIN}:cursor:2`, null);
+      const t = row('transfer_detected', key('4'), 7);
+      await c.query(INSERT, t.args);
+      const cursor = row('cursor_advanced', `${CHAIN}:cursor:3`, 7);
       await c.query(INSERT, cursor.args);
-      await c.query('SAVEPOINT a');
+      const reorg = row('reorg_detected', `${CHAIN}:reorg:0x${newUlid().toLowerCase()}`, 6);
+      await c.query(INSERT, reorg.args);
+      const refused = async (sql: string, args: unknown[]): Promise<void> => {
+        await c.query('SAVEPOINT a');
+        expect(await sqlState(c.query(sql, args))).toBe('P0001');
+        await c.query('ROLLBACK TO SAVEPOINT a');
+      };
+      await refused(
+        `UPDATE chain_events SET payload = jsonb_set(payload, '{amount_base_units}', '"1"') WHERE id = $1`,
+        [t.id],
+      );
+      await refused('UPDATE chain_events SET block_number = 8 WHERE id = $1', [t.id]);
+      await refused('UPDATE chain_events SET dedupe_key = $2 WHERE id = $1', [t.id, key('5')]);
+      await refused('UPDATE chain_events SET orphaned_by = $2 WHERE id = $1', [t.id, cursor.id]);
+      await refused('UPDATE chain_events SET orphaned_by = $2 WHERE id = $1', [
+        t.id,
+        newId('events'),
+      ]);
+      await c.query('UPDATE chain_events SET relayed_at = now() WHERE id = $1', [t.id]);
+      await c.query('UPDATE chain_events SET orphaned_by = $2 WHERE id = $1', [t.id, reorg.id]);
+      await refused('UPDATE chain_events SET orphaned_by = NULL WHERE id = $1', [t.id]);
+      // Only transfers are orphaned (the table CHECK, behind the guard).
+      await c.query('SAVEPOINT b');
       expect(
         await sqlState(
-          c.query('UPDATE chain_events SET orphaned_by = $1 WHERE id = $1', [cursor.id]),
+          c.query('UPDATE chain_events SET orphaned_by = $2 WHERE id = $1', [cursor.id, reorg.id]),
         ),
       ).toBe('23514');
-      await c.query('ROLLBACK TO SAVEPOINT a');
-      const t = row('transfer_detected', `${CHAIN}:0xbb:1`, 7);
-      await c.query(INSERT, t.args);
-      expect(
-        await sqlState(
-          c.query('UPDATE chain_events SET orphaned_by = $1 WHERE id = $2', [
-            newId('events'),
-            t.id,
-          ]),
-        ),
-      ).toBe('23503');
+      await c.query('ROLLBACK TO SAVEPOINT b');
     });
   });
 });

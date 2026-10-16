@@ -72,6 +72,9 @@ const ADDITIONS: readonly (readonly [RegExp, string])[] = [
     /^CREATE TRIGGER ledger_entries_leg_matches_account BEFORE INSERT ON ledger_entries FOR EACH ROW EXECUTE FUNCTION assert_leg_matches_account\(\)$/,
     'GD-75 (v)',
   ],
+  // Migration 008 (P2.T4.S1): the outbox's update guard (verifier V5). Its body
+  // is pinned (PINNED_STATEMENTS); its trigger is part of the chain_events pin.
+  [/^CREATE FUNCTION chain_events_guard\(\) RETURNS trigger /, 'chain_events: what may change'],
   [
     /^SELECT ensure_monthly_partitions\('(chain_txs|webhook_deliveries)'\)$/,
     'the partition window (§2.9)',
@@ -386,8 +389,14 @@ describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
     [
       'the payload-consistency CHECK dropped',
       '008_watcher_outbox.sql',
-      " AND payload->>'dedupe_key' = dedupe_key)",
-      ')',
+      " AND (payload->>'dedupe_key') IS NOT DISTINCT FROM dedupe_key",
+      '',
+    ],
+    [
+      'the outbox guard lets the payload change',
+      '008_watcher_outbox.sql',
+      ' OR NEW.payload IS DISTINCT FROM OLD.payload',
+      '',
     ],
     [
       'the reorg ring keyed by number alone',

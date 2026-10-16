@@ -28,6 +28,22 @@ export class CursorConflict extends Error {
   readonly code = 'cursor_conflict';
 }
 
+/**
+ * An address became watched (or was reassigned) after the watch set this
+ * range was scanned with was loaded: committing would skip it for good when
+ * another replica has already backfilled it (verifier V2). Nothing was
+ * written; reload and rescan.
+ */
+export class WatchSetStale extends Error {
+  readonly code = 'watch_set_stale';
+}
+
+/** Every row of a watch-set load: address ids and their assignment keys, `payment|watch_from`. */
+export interface WatchKeys {
+  readonly ids: readonly string[];
+  readonly keys: readonly string[];
+}
+
 /** The ring disagrees with what a write assumed: nothing was written. */
 export class StaleRing extends Error {
   readonly code = 'stale_ring';
@@ -209,10 +225,27 @@ export class WatcherStore {
     next: Cursor;
     blocks: readonly RingBlock[];
     events: readonly ChainEventV1[];
+    /** The watch set the range was scanned with. */
+    watchKeys: WatchKeys;
   }): Promise<{ newTransfers: number }> {
     assertTransition(input.prev, input.next, 'advance');
     return this.tx(async (c) => {
       await this.casCursor(c, input.prev, input.next);
+      // Any watched assignment that could have a transfer in this range and is
+      // not in the set it was scanned with refuses the commit (verifier V2).
+      const missing = await c.query(
+        `SELECT d.id FROM deposit_addresses d
+          WHERE d.chain_family = 'evm' AND d.watch_status IN ('active', 'grace')
+            AND (d.watch_from_block IS NULL OR d.watch_from_block <= $3)
+            AND NOT EXISTS (
+              SELECT 1 FROM unnest($1::text[], $2::text[]) AS k(id, key)
+               WHERE k.id = d.id
+                 AND k.key = coalesce(d.assigned_payment_id, '') || '|' || coalesce(d.watch_from_block::text, ''))
+          LIMIT 1`,
+        [input.watchKeys.ids, input.watchKeys.keys, input.next.lastScanned.number.toString()],
+      );
+      if ((missing.rowCount ?? 0) > 0)
+        throw new WatchSetStale(`${this.chain}: the watch set changed since it was loaded`);
       if (input.blocks.length > 0) {
         await c.query(
           `INSERT INTO chain_recent_blocks (chain, number, hash, parent_hash)

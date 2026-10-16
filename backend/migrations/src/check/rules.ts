@@ -177,6 +177,7 @@ const UP_SHAPES: readonly RegExp[] = [
   ),
   /^CREATE CONSTRAINT TRIGGER ledger_balance_chk AFTER INSERT ON ledger_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION assert_group_balanced\(\)$/,
   /^CREATE TRIGGER ledger_entries_leg_matches_account BEFORE INSERT ON ledger_entries FOR EACH ROW EXECUTE FUNCTION assert_leg_matches_account\(\)$/,
+  /^CREATE TRIGGER chain_events_guard BEFORE UPDATE ON chain_events FOR EACH ROW EXECUTE FUNCTION chain_events_guard\(\)$/,
   // 04-lld §2.11 verbatim: chain_policy's key, an expression index (NULL asset = '*').
   /^CREATE UNIQUE INDEX chain_policy_scope_uq ON chain_policy \(chain_id, COALESCE\(asset_id, '\*'\)\)$/,
   // Expand-only CHECKs on an existing table: added NOT VALID, then validated.

@@ -1,18 +1,20 @@
 /**
  * watcher-evm token detection, one step at a time (02-lld §2.1, §2.3, §2.7.3,
- * §4.4). A step: poll heads and re-evaluate failover, refresh the watch set
- * (at most every 60 s), backfill newly watched addresses below the cursor,
- * then scan the next range on one pinned vendor and commit it — events, ring
- * and cursor in one transaction — or, on a parent-hash mismatch, commit the
- * reorg rewind instead.
+ * §4.4). A step: poll heads and re-evaluate failover; refresh the watch set
+ * (at most every 60 s); scan the next range on one pinned vendor and commit
+ * it (events, ring and cursor in one transaction) or, on a reorg, commit the
+ * rewind; then advance the late-activation backfill by one window.
  *
- * Nothing is committed from a range unless the pool confirms the whole range
- * ran on one vendor with no failover (`scanRange`), every header chains to the
- * one before it, and every log sits in the header of its block. The step
- * returns what happened; the catastrophic path throws `ChainHalted` and the
- * watcher stays halted (an in-memory latch until the durable freeze of
- * P2.T6.S2, GD-91). Native-coin detection, catch-up mode and the balance
- * backstop are later slices.
+ * The main scan always runs first and the backfill can never stop it: a
+ * backfill that fails (a reorg it ran into, a vendor error) is recorded and
+ * retried next step (verifier V1). Nothing is committed from a range unless
+ * the pool confirms the whole range ran on one vendor with no failover
+ * (`scanRange`), every header chains to the one before it, every log sits in
+ * the header of its block, and the watch set the range was scanned with is
+ * still the current one (verifier V2). The catastrophic path throws
+ * `ChainHalted` and the watcher stays halted (an in-memory latch until the
+ * durable freeze of P2.T6.S2, GD-91). Native-coin detection, catch-up mode
+ * and the balance backstop are later slices.
  */
 import {
   BlockNotFound,
@@ -23,6 +25,7 @@ import {
   ReorgSuspected,
   VendorBehind,
   VendorDivergence,
+  VendorError,
   type BlockRef,
   type Clock,
   type ProviderPool,
@@ -33,7 +36,16 @@ import {
 import type { TransferDetectedEvent } from '@gateway/shared';
 import { TOPIC_CHUNK_DEFAULT, TOPIC_CHUNKS_MAX, type WatcherConfig } from './config.js';
 import type { BlockId, Cursor } from './cursor.js';
-import { CursorConflict, StaleRing, type RingBlock, type WatcherStore } from './db/store.js';
+import {
+  CursorConflict,
+  StaleRing,
+  WatchSetStale,
+  type RingBlock,
+  type TrackedAssetRow,
+  type WatchKeys,
+  type WatcherStore,
+  type WatchRow,
+} from './db/store.js';
 import {
   cursorAdvanced,
   finalityOf,
@@ -54,6 +66,8 @@ export type StepResult =
   | { kind: 'shrunk'; size: bigint }
   | { kind: 'behind' }
   | { kind: 'conflict'; reason: string }
+  | { kind: 'watch-set-stale' }
+  | { kind: 'vendor-error'; reason: string }
   | { kind: 'throttled'; retryAfterMs: number };
 
 export interface WatcherDeps {
@@ -69,10 +83,27 @@ type Plan =
   | {
       kind: 'range';
       headers: BlockRef[];
-      safeTag: bigint;
+      safeTag: BlockRef;
       finalizedTag: BlockRef;
-      transfers: (ctx: EmitContext) => TransferDetectedEvent[];
+      transfers: (
+        ctx: EmitContext,
+        safe: bigint | null,
+        finalized: bigint,
+      ) => TransferDetectedEvent[];
     };
+
+/** A newly watched address's history still to scan: [from, until], until = the cursor when it was first seen. */
+interface PendingBackfill {
+  readonly entry: WatchEntry;
+  from: bigint;
+  until: bigint;
+}
+
+type Accepted = {
+  log: TransferLog;
+  asset: NonNullable<ReturnType<TrackedAssets['get']>>;
+  watch: WatchEntry;
+};
 
 const toRing = (b: BlockRef): RingBlock => ({
   number: b.number,
@@ -80,15 +111,39 @@ const toRing = (b: BlockRef): RingBlock => ({
   parentHash: b.parentHash,
 });
 
+/** The assignment a watch-set row stands for; the store's freshness check compares the same text. */
+const assignmentKey = (r: Pick<WatchRow, 'paymentId' | 'watchFromBlock'>): string =>
+  `${r.paymentId ?? ''}|${r.watchFromBlock === null ? '' : r.watchFromBlock.toString()}`;
+
+/** Errors a backfill window may hit that only mean "try again next step". */
+function isRetryable(error: unknown): boolean {
+  return (
+    error instanceof ReorgSuspected ||
+    error instanceof StaleRing ||
+    error instanceof CursorConflict ||
+    error instanceof RangeAborted ||
+    error instanceof RangeInconsistent ||
+    error instanceof VendorBehind ||
+    error instanceof BlockNotFound ||
+    error instanceof BudgetExhausted ||
+    error instanceof VendorError
+  );
+}
+
 export class Watcher {
   readonly range: AdaptiveRange;
   private watchSet: WatchSet = new WatchSet([]);
   private assets: TrackedAssets = new TrackedAssets([]);
   private watchLoadedAtMs: number | undefined;
-  /** Assignments seen at the last load (address id, payment, watch_from_block). */
+  /** Every row of the last load (rejected ones too), for the commit-time freshness check. */
+  private watchKeys: WatchKeys = { ids: [], keys: [] };
+  /** Assignments seen at the last load: `${address id}|${assignmentKey}`. */
   private known = new Set<string>();
   /** Newly watched addresses whose history below the cursor is still to be scanned (§2.7.3). */
-  private readonly pendingBackfill = new Map<string, WatchEntry>();
+  private readonly pendingBackfill = new Map<string, PendingBackfill>();
+  /** Watched addresses late activation cannot cover (no watch_from_block, or no payment): surfaced. */
+  private skipped: string[] = [];
+  private backfillError: string | undefined;
   private haltReason: string | undefined;
 
   constructor(private readonly deps: WatcherDeps) {
@@ -110,15 +165,26 @@ export class Watcher {
     return this.pendingBackfill.size;
   }
 
+  /** Address ids late activation cannot cover (verifier V8): no watch_from_block, or no payment. */
+  get skippedBackfills(): readonly string[] {
+    return this.skipped;
+  }
+
+  /** Why the last backfill window did not commit, until one does. */
+  get lastBackfillError(): string | undefined {
+    return this.backfillError;
+  }
+
   async step(): Promise<StepResult> {
     if (this.haltReason !== undefined) throw new ChainHalted(this.haltReason);
     try {
       await this.deps.pool.pollHeads();
       this.deps.pool.tick();
-      await this.refreshWatchSet();
+      const load = await this.loadWatchSet();
       const cursor = (await this.deps.store.readCursor()) ?? (await this.bootstrap());
-      const backfilled = await this.runBackfills(cursor);
+      if (load !== undefined) this.applyWatchSet(load, cursor.lastScanned.number);
       const result = await this.scanOnce(cursor);
+      const backfilled = await this.backfillStep();
       if (result.kind === 'idle' && backfilled > 0)
         return { kind: 'backfill-only', newTransfers: backfilled };
       return result;
@@ -138,12 +204,18 @@ export class Watcher {
     if (error instanceof BlockNotFound) return { kind: 'aborted', reason: error.message };
     if (error instanceof CursorConflict || error instanceof StaleRing)
       return { kind: 'conflict', reason: error.message };
+    if (error instanceof WatchSetStale) {
+      this.watchLoadedAtMs = undefined; // reload next step
+      return { kind: 'watch-set-stale' };
+    }
     if (error instanceof BudgetExhausted)
       return { kind: 'throttled', retryAfterMs: error.retryAfterMs };
     if (isRangeTooLarge(error)) {
       this.range.onTooLarge();
       return { kind: 'shrunk', size: this.range.size };
     }
+    // Any other vendor failure (an error, a 429): retried next step (verifier V3).
+    if (error instanceof VendorError) return { kind: 'vendor-error', reason: error.message };
     throw error;
   }
 
@@ -170,33 +242,65 @@ export class Watcher {
     return cursor;
   }
 
-  private async refreshWatchSet(): Promise<void> {
+  /** The watch set and tracked tokens, when a reload is due (§2.7.2: at least every 60 s). */
+  private async loadWatchSet(): Promise<
+    { rows: WatchRow[]; assets: TrackedAssetRow[]; at: number } | undefined
+  > {
     const now = this.deps.clock.nowMs();
     if (
       this.watchLoadedAtMs !== undefined &&
       now - this.watchLoadedAtMs < this.deps.config.watchSetReloadMs
     )
-      return;
+      return undefined;
     const [rows, assets] = await Promise.all([
       this.deps.store.loadWatchSet(),
       this.deps.store.loadTrackedAssets(),
     ]);
-    this.watchSet = new WatchSet(rows);
-    this.assets = new TrackedAssets(assets);
-    this.watchLoadedAtMs = now;
-    // Keyed by the assignment, not the address: a reused address assigned to a
-    // new payment has a new watch_from_block and needs its own backfill.
+    return { rows, assets, at: now };
+  }
+
+  /**
+   * Installs a loaded watch set and queues late activation for assignments
+   * not seen before, each up to `last` (the cursor read after the load: every
+   * range committed later is scanned with the address, or refused by the
+   * freshness check). Applied only once the cursor is known, so a failure in
+   * between loses nothing: the load is simply repeated.
+   */
+  private applyWatchSet(
+    load: { rows: WatchRow[]; assets: TrackedAssetRow[]; at: number },
+    last: bigint,
+  ): void {
+    const set = new WatchSet(load.rows);
+    const assets = new TrackedAssets(load.assets);
     const current = new Set<string>();
-    for (const entry of this.watchSet.entries()) {
-      const key = `${entry.addressId}|${entry.paymentId ?? ''}|${entry.watchFromBlock ?? ''}`;
-      current.add(key);
+    const skipped: string[] = [];
+    for (const row of load.rows) current.add(`${row.addressId}|${assignmentKey(row)}`);
+    for (const entry of set.entries()) {
+      const key = `${entry.addressId}|${assignmentKey(entry)}`;
+      if (entry.watchFromBlock === null || entry.paymentId === null) {
+        skipped.push(entry.addressId);
+        continue;
+      }
       if (this.known.has(key)) continue;
       // GD-70: watch_from_block is one number for every EVM chain, so it is
       // only meaningful on the chain of the address's payment.
-      if (entry.watchFromBlock !== null && entry.paymentChain === this.deps.config.chain)
-        this.pendingBackfill.set(entry.addressId, entry);
+      if (entry.paymentChain !== this.deps.config.chain) continue;
+      if (entry.watchFromBlock <= last)
+        this.pendingBackfill.set(entry.addressId, {
+          entry,
+          from: entry.watchFromBlock,
+          until: last,
+        });
     }
+    this.watchSet = set;
+    this.assets = assets;
+    this.watchKeys = {
+      ids: load.rows.map((r) => r.addressId),
+      keys: load.rows.map(assignmentKey),
+    };
     this.known = current;
+    this.skipped = skipped;
+    this.watchLoadedAtMs = load.at;
   }
 
   private scanCursor(c: Cursor): ScanCursor {
@@ -270,30 +374,29 @@ export class Watcher {
         throw new RangeInconsistent(`block ${last + BigInt(i) + 1n} does not chain to its parent`);
     }
     await this.checkFinalizedTag(finalizedTag, cursor, headers);
+    await this.checkSafeTag(safeTag, cursor, headers);
 
     const logs = await this.fetchLogs(s, last + 1n, to, this.watchSet.addresses(), chunkMax);
     const byNumber = new Map(headers.map((h) => [h.number, h]));
-    const accepted = this.acceptLogs(logs, (log) => {
-      const h = byNumber.get(log.block.number);
-      if (h === undefined || h.hash !== log.block.hash)
-        throw new RangeInconsistent(
-          `a log in block ${log.block.number} is not on the scanned headers`,
-        );
-    });
+    const accepted = this.acceptLogs(
+      logs,
+      (log) => {
+        const h = byNumber.get(log.block.number);
+        if (h === undefined || h.hash !== log.block.hash)
+          throw new RangeInconsistent(
+            `a log in block ${log.block.number} is not on the scanned headers`,
+          );
+      },
+      (address) => this.watchSet.get(address),
+    );
     return {
       kind: 'range',
       headers,
-      safeTag: safeTag.number,
+      safeTag,
       finalizedTag,
-      transfers: (ctx) =>
+      transfers: (ctx, safe, finalized) =>
         accepted.map(({ log, asset, watch }) =>
-          transferDetected(
-            ctx,
-            log,
-            asset,
-            watch,
-            finalityOf(log.block.number, safeTag.number, finalizedTag.number),
-          ),
+          transferDetected(ctx, log, asset, watch, finalityOf(log.block.number, safe, finalized)),
         ),
     };
   }
@@ -332,6 +435,25 @@ export class Watcher {
       throw new ChainHalted(
         `the vendor's finalized block ${tag.number} (${tag.hash}) is not the one recorded (${known})`,
       );
+  }
+
+  /**
+   * A safe tag inside what we know must carry the hash we hold there; safe is
+   * provisional, so a mismatch only aborts the range (the parent and head
+   * checks then find any reorg).
+   */
+  private async checkSafeTag(
+    tag: BlockRef,
+    cursor: Cursor,
+    headers: readonly BlockRef[],
+  ): Promise<void> {
+    if (tag.number <= cursor.finalized.number) return;
+    const known =
+      tag.number > cursor.lastScanned.number
+        ? headers.find((h) => h.number === tag.number)?.hash
+        : (await this.deps.store.ringBlock(tag.number))?.hash;
+    if (known !== undefined && known !== tag.hash)
+      throw new RangeInconsistent(`the vendor's safe block ${tag.number} is not the one scanned`);
   }
 
   private async fetchLogs(
@@ -373,12 +495,9 @@ export class Watcher {
   private acceptLogs(
     logs: readonly TransferLog[],
     verify: (log: TransferLog) => void,
+    lookup: (address: string) => WatchEntry | undefined,
     accept: (log: TransferLog, watch: WatchEntry) => boolean = () => true,
-  ): {
-    log: TransferLog;
-    asset: NonNullable<ReturnType<TrackedAssets['get']>>;
-    watch: WatchEntry;
-  }[] {
+  ): Accepted[] {
     const sorted = [...logs].sort((a, b) =>
       a.block.number === b.block.number
         ? a.logIndex - b.logIndex
@@ -387,7 +506,7 @@ export class Watcher {
           : 1,
     );
     const seen = new Set<string>();
-    const out: ReturnType<Watcher['acceptLogs']> = [];
+    const out: Accepted[] = [];
     for (const log of sorted) {
       verify(log);
       if (!isBaseUnitString(log.amountBaseUnits))
@@ -395,7 +514,7 @@ export class Watcher {
           `log ${log.txHash}:${log.logIndex} has amount ${log.amountBaseUnits}`,
         );
       const asset = this.assets.get(log.contract);
-      const watch = this.watchSet.get(log.to);
+      const watch = lookup(log.to);
       if (asset === undefined || watch === undefined) continue;
       if (log.amountBaseUnits === '0') continue;
       if (
@@ -421,19 +540,17 @@ export class Watcher {
     const tip = plan.headers[plan.headers.length - 1];
     if (tip === undefined) return { kind: 'idle' };
     const to = tip.number;
-    // finalized and safe never pass last_scanned (§2.3); finalized never moves back.
-    let finalized: BlockId = cursor.finalized;
-    const candidate = plan.finalizedTag.number < to ? plan.finalizedTag.number : to;
-    if (candidate > cursor.finalized.number) {
-      const hash =
-        candidate > cursor.lastScanned.number
-          ? plan.headers.find((h) => h.number === candidate)?.hash
-          : (await this.deps.store.ringBlock(candidate))?.hash;
-      if (hash === undefined) throw new ChainHalted(`no recorded hash for block ${candidate}`);
-      finalized = { number: candidate, hash };
-    }
-    const safeClamped = plan.safeTag < to ? plan.safeTag : to;
-    const safe = safeClamped > finalized.number ? safeClamped : finalized.number;
+    // finalized and safe never pass last_scanned (§2.3) and advance only to a
+    // tag inside this range, whose hash the plan verified against the headers
+    // or the ring (verifier V4): a tag beyond `to` proves nothing about the
+    // blocks we scanned, so the previous values stand until the scan reaches it.
+    const fTag = plan.finalizedTag;
+    const finalized: BlockId =
+      fTag.number <= to && fTag.number > cursor.finalized.number
+        ? { number: fTag.number, hash: fTag.hash }
+        : cursor.finalized;
+    const safeTag = plan.safeTag.number <= to ? plan.safeTag.number : cursor.safe;
+    const safe = safeTag !== null && safeTag > finalized.number ? safeTag : finalized.number;
     const next: Cursor = {
       lastScanned: { number: to, hash: tip.hash },
       safe,
@@ -441,12 +558,16 @@ export class Watcher {
       vendorPinned: vendorId,
     };
     const ctx = this.ctx(vendorId);
-    const events = [...plan.transfers(ctx), cursorAdvanced(ctx, tip, next)];
+    const events = [
+      ...plan.transfers(ctx, next.safe, next.finalized.number),
+      cursorAdvanced(ctx, tip, next),
+    ];
     const { newTransfers } = await this.deps.store.commitRange({
       prev: cursor,
       next,
       blocks: plan.headers.map(toRing),
       events,
+      watchKeys: this.watchKeys,
     });
     this.range.onClean();
     return { kind: 'advanced', from: cursor.lastScanned.number + 1n, to, newTransfers };
@@ -496,53 +617,78 @@ export class Watcher {
 
   // ── late activation (§2.7.3) ───────────────────────────────────────────────
 
-  /** Scans [watch_from_block, last_scanned] for newly watched addresses; returns new transfers. */
-  private async runBackfills(cursor: Cursor): Promise<number> {
-    const last = cursor.lastScanned.number;
-    for (const [id, entry] of this.pendingBackfill) {
-      // Above the cursor the main scan sees it; a vanished address needs nothing.
-      if (
-        (entry.watchFromBlock ?? last + 1n) > last ||
-        this.watchSet.get(entry.address) === undefined
-      )
-        this.pendingBackfill.delete(id);
-    }
+  /**
+   * One window of the backfill, after the main scan: the lowest pending
+   * `from`, at most one range long, for every pending address it overlaps.
+   * Each address's `from` advances as windows commit, so progress survives
+   * failures and the work per step is bounded (verifier V3). A window that
+   * fails for a retryable reason is recorded and retried next step; it never
+   * fails the step (verifier V1). Finality comes from our verified cursor,
+   * not the vendor's tags (verifier V9).
+   */
+  private async backfillStep(): Promise<number> {
     if (this.pendingBackfill.size === 0) return 0;
-    const entries = [...this.pendingBackfill.values()];
-    const byAddress = new Map(entries.map((e) => [e.address, e]));
-    let from = last;
-    for (const e of entries)
-      if (e.watchFromBlock !== null && e.watchFromBlock < from) from = e.watchFromBlock;
-    const chunkMax = this.chunkMax();
-    let total = 0;
-    for (let start = from; start <= last; start += this.range.size) {
-      const end = start + this.range.size - 1n < last ? start + this.range.size - 1n : last;
+    try {
+      const cursor = await this.deps.store.readCursor();
+      if (cursor === undefined) return 0;
+      const last = cursor.lastScanned.number;
+      for (const [id, p] of this.pendingBackfill) {
+        // Blocks above the cursor were rewound by a reorg: the main scan rescans them with the address.
+        if (p.until > last) p.until = last;
+        if (p.from > p.until) this.pendingBackfill.delete(id);
+      }
+      const pending = [...this.pendingBackfill.values()];
+      if (pending.length === 0) return 0;
+      let start = pending[0]?.from ?? 0n;
+      let until = 0n;
+      for (const p of pending) {
+        if (p.from < start) start = p.from;
+        if (p.until > until) until = p.until;
+      }
+      const windowEnd = start + this.range.size - 1n;
+      const end = windowEnd < until ? windowEnd : until;
+      const part = pending.filter((p) => p.from <= end);
+      const byAddress = new Map(part.map((p) => [p.entry.address, p]));
+      const chunkMax = this.chunkMax();
       const run = await this.deps.pool.scanRange(this.scanCursor(cursor), async (s) => {
-        const finalizedTag = await s.getBlockRef('finalized');
-        const safeTag = await s.getBlockRef('safe');
         const logs = await this.fetchLogs(s, start, end, [...byAddress.keys()].sort(), chunkMax);
-        const accepted = this.acceptLogs(
+        return this.acceptLogs(
           logs,
           () => undefined,
-          (_log, watch) => byAddress.has(watch.address),
+          (address) => byAddress.get(address)?.entry,
+          (log, watch) => {
+            const p = byAddress.get(watch.address);
+            return p !== undefined && log.block.number >= p.from && log.block.number <= p.until;
+          },
         );
-        return { accepted, safe: safeTag.number, finalized: finalizedTag.number };
       });
       const ctx = this.ctx(run.vendorId);
-      const { accepted, safe, finalized } = run.result;
       const blocks = new Map<bigint, BlockId>();
-      for (const { log } of accepted)
+      for (const { log } of run.result)
         blocks.set(log.block.number, { number: log.block.number, hash: log.block.hash });
       const { newTransfers } = await this.deps.store.commitBackfill({
         expect: cursor.lastScanned,
         blocks: [...blocks.values()],
-        events: accepted.map(({ log, asset, watch }) =>
-          transferDetected(ctx, log, asset, watch, finalityOf(log.block.number, safe, finalized)),
+        events: run.result.map(({ log, asset, watch }) =>
+          transferDetected(
+            ctx,
+            log,
+            asset,
+            watch,
+            finalityOf(log.block.number, cursor.safe, cursor.finalized.number),
+          ),
         ),
       });
-      total += newTransfers;
+      for (const p of part) {
+        p.from = end + 1n;
+        if (p.from > p.until) this.pendingBackfill.delete(p.entry.addressId);
+      }
+      this.backfillError = undefined;
+      return newTransfers;
+    } catch (error) {
+      if (!isRetryable(error)) throw error;
+      this.backfillError = error instanceof Error ? error.message : String(error);
+      return 0;
     }
-    for (const e of entries) this.pendingBackfill.delete(e.addressId);
-    return total;
   }
 }

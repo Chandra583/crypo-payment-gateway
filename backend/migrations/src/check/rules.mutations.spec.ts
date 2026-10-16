@@ -62,6 +62,20 @@ const M: readonly Mutation[] = [
     rule: 'grants',
   },
   {
+    name: 'the outbox guard on INSERT instead of UPDATE',
+    file: '008_watcher_outbox.sql',
+    find: 'CREATE TRIGGER chain_events_guard BEFORE UPDATE ON chain_events',
+    replace: 'CREATE TRIGGER chain_events_guard BEFORE INSERT ON chain_events',
+    rule: 'statement-shape',
+  },
+  {
+    name: 'the outbox guard function never dropped',
+    file: '008_watcher_outbox.sql',
+    find: 'DROP FUNCTION chain_events_guard();\n',
+    replace: '',
+    rule: 'down-symmetry',
+  },
+  {
     name: 'the reorg ring dropped without its outbox first (down order)',
     file: '008_watcher_outbox.sql',
     find: 'DROP TABLE chain_events;\nDROP TABLE chain_recent_blocks;',

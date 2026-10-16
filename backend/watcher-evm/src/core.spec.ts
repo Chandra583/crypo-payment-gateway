@@ -17,7 +17,7 @@ import { assertShape, assertTransition, CursorInvariantViolated, type Cursor } f
 import type { RingBlock } from './db/store.js';
 import { cursorAdvanced, finalityOf, reorgDetected, transferDetected } from './scan/events.js';
 import { AdaptiveRange, CLEAN_SCANS_TO_GROW, isRangeTooLarge } from './scan/range.js';
-import { ChainHalted, findForkPoint } from './scan/reorg.js';
+import { ChainHalted, findForkPoint, RangeInconsistent } from './scan/reorg.js';
 import { topicChunks, TrackedAssets, WatchSet } from './scan/watch-set.js';
 
 const TOPIC = `0x${'0'.repeat(63)}1`;
@@ -205,6 +205,13 @@ describe('fork-point walk (§4.4)', () => {
   it('a disagreement at finalized halts the chain', async () => {
     const vendor = (n: bigint) => Promise.resolve(ref(n, 'b'));
     await expect(findForkPoint(vendor, ring, 110n, finalized)).rejects.toBeInstanceOf(ChainHalted);
+  });
+
+  it('a vendor that agrees at the very block it disagreed at is inconsistent, not a fork (verifier V7)', async () => {
+    const vendor = (n: bigint) => Promise.resolve(ref(n, 'a'));
+    await expect(findForkPoint(vendor, ring, 110n, finalized)).rejects.toBeInstanceOf(
+      RangeInconsistent,
+    );
   });
 
   it('a gap in the ring halts the chain', async () => {
