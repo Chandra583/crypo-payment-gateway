@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto';
 import { getActions } from 'node-pg-migrate/sqlMigration';
 import {
+  CHAIN_EVENT_KINDS,
   CHAIN_FAMILY,
   EXPIRY_REASONS,
   idCheckSql,
@@ -39,6 +40,7 @@ import {
   PINNED_SEARCH_PATH,
   PINNED_STATEMENTS,
   REGISTRY_53,
+  REGISTRY_ADDITIONS,
   SCALED_NUMERIC_COLUMNS,
 } from './manifest.js';
 import {
@@ -279,8 +281,13 @@ export function checkMigrations(sources: readonly MigrationSource[]): Violation[
       // registry --------------------------------------------------------------
       if (allTables.has(t.name)) add('registry', p.file, `table ${t.name} created twice`);
       allTables.set(t.name, { table: t, file: p.file });
-      if (!(REGISTRY_53 as readonly string[]).includes(t.name)) {
+      const inRegistry = (REGISTRY_53 as readonly string[]).includes(t.name);
+      const added = Object.hasOwn(REGISTRY_ADDITIONS, t.name);
+      if (!inRegistry && !added) {
         add('registry', p.file, `table ${t.name} is not in the 04-lld §0 registry`);
+      }
+      if (inRegistry && added) {
+        add('registry', p.file, `table ${t.name} is in the registry and listed as an addition`);
       }
       const spec = MANIFEST[t.name];
       if (spec === undefined) add('registry', p.file, `table ${t.name} is not in MANIFEST`);
@@ -351,6 +358,7 @@ const VOCABULARY: Readonly<Record<string, readonly string[]>> = {
   'payments.state': PAYMENT_STATES,
   'payments.expiry_reason': EXPIRY_REASONS,
   'events.type': WEBHOOK_EVENTS,
+  'chain_events.kind': CHAIN_EVENT_KINDS,
   'chains.chain_family': [...new Set(Object.values(CHAIN_FAMILY))],
   'deposit_addresses.chain_family': [...new Set(Object.values(CHAIN_FAMILY))],
   'payout_destinations.chain_family': [...new Set(Object.values(CHAIN_FAMILY))],
@@ -372,7 +380,7 @@ function checkFile(p: ParsedMigration, add: Add): void {
     // id-check ---------------------------------------------------------------
     const id = col('id');
     if (spec?.key === 'prefix') {
-      const expected = `CHECK (${idCheckSql(t.name as IdTable)})`;
+      const expected = `CHECK (${idCheckSql(spec.idSpace ?? (t.name as IdTable))})`;
       const patterns = id === undefined ? 0 : id.rest.split(" ~ '").length - 1;
       if (id === undefined || id.type !== 'TEXT' || !id.rest.includes(expected) || patterns !== 1) {
         add('id-check', f, `${t.name}.id must be TEXT with ${expected}`);

@@ -24,6 +24,50 @@ interface Mutation {
 }
 
 const M: readonly Mutation[] = [
+  // Migration 008 (P2.T4.S1): the watcher outbox and the reorg ring.
+  {
+    name: 'chain_events ids outside the evt_ space it shares with events',
+    file: '008_watcher_outbox.sql',
+    find: "CHECK (id ~ '^evt_[0-7][0-9A-HJKMNP-TV-Z]{25}$')",
+    replace: "CHECK (id ~ '^cev_[0-7][0-9A-HJKMNP-TV-Z]{25}$')",
+    rule: 'id-check',
+  },
+  {
+    name: 'a chain-event kind dropped from the CHECK',
+    file: '008_watcher_outbox.sql',
+    find: "'reorg_detected','cursor_advanced'))",
+    replace: "'cursor_advanced'))",
+    rule: 'vocabulary',
+  },
+  {
+    name: 'an outbox table neither in the registry nor a listed addition',
+    file: '008_watcher_outbox.sql',
+    find: 'CREATE TABLE chain_events (',
+    replace: 'CREATE TABLE chain_events (x INT);\nCREATE TABLE watcher_outbox (',
+    rule: 'registry',
+    message: 'watcher_outbox is not in the 04-lld §0 registry',
+  },
+  {
+    name: 'DELETE granted on the outbox (class O)',
+    file: '008_watcher_outbox.sql',
+    find: 'GRANT SELECT, INSERT, UPDATE ON chain_events TO app_rw;',
+    replace: 'GRANT SELECT, INSERT, UPDATE, DELETE ON chain_events TO app_rw;',
+    rule: 'grants',
+  },
+  {
+    name: 'the reorg ring left without DELETE (the rewind needs it)',
+    file: '008_watcher_outbox.sql',
+    find: 'GRANT SELECT, INSERT, UPDATE, DELETE ON chain_recent_blocks TO app_rw;',
+    replace: 'GRANT SELECT, INSERT, UPDATE ON chain_recent_blocks TO app_rw;',
+    rule: 'grants',
+  },
+  {
+    name: 'the reorg ring dropped without its outbox first (down order)',
+    file: '008_watcher_outbox.sql',
+    find: 'DROP TABLE chain_events;\nDROP TABLE chain_recent_blocks;',
+    replace: 'DROP TABLE chain_recent_blocks;\nDROP TABLE chain_events;',
+    rule: 'down-symmetry',
+  },
   {
     name: 'a foreign key without an explicit ON DELETE',
     file: '002_money_in_core.sql',

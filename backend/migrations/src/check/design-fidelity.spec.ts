@@ -9,7 +9,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import { LEDGER_EVENT_TYPES } from '@gateway/shared';
-import { DEVIATIONS, MANIFEST, PINNED_STATEMENTS, REGISTRY_53 } from './manifest.js';
+import {
+  DEVIATIONS,
+  MANIFEST,
+  PINNED_STATEMENTS,
+  REGISTRY_53,
+  REGISTRY_ADDITIONS,
+} from './manifest.js';
 import { parseMigration, pinKey, pinOf, type MigrationSource } from './rules.js';
 import { loadMigrationSources, readRepoFile } from './load.js';
 import { parseCreateTable, splitStatements, type CreateTable } from './scan.js';
@@ -132,7 +138,9 @@ for (const s of designStatements) {
     designTables.set(t.name, t);
   }
 }
-const ourTableNames = Object.keys(MANIFEST);
+/** Tables with no design DDL (REGISTRY_ADDITIONS): their reviewed text is pinned instead. */
+const addedTableNames = Object.keys(REGISTRY_ADDITIONS);
+const ourTableNames = Object.keys(MANIFEST).filter((t) => !addedTableNames.includes(t));
 /** The table a design-side index, comment, trigger or REVOKE acts on. */
 const onTable = (s: string): string | undefined =>
   /^(?:CREATE (?:UNIQUE )?INDEX [a-z_]+ ON|COMMENT ON COLUMN|CREATE (?:CONSTRAINT )?TRIGGER [a-z_]+ (?:BEFORE|AFTER) [A-Z ]+ ON|REVOKE [A-Z, ]+ ON) ([a-z_]+)\b/.exec(
@@ -189,8 +197,20 @@ function fidelityProblems(sources: readonly MigrationSource[]): string[] {
     });
     if (mine.partitionBy !== theirs.partitionBy) problems.push(`${name}: partitioning differs`);
   }
+  for (const [name, addition] of Object.entries(REGISTRY_ADDITIONS)) {
+    const texts = ours.filter((s) => parseCreateTable(s)?.name === name || onTable(s) === name);
+    if (!texts.some((s) => parseCreateTable(s)?.name === name)) {
+      problems.push(`${name}: listed as a registry addition but never created`);
+    } else if (pinOf(texts.join('\n')) !== addition.pin) {
+      problems.push(
+        `${name}: not the reviewed text (pin ${addition.pin}, now ${pinOf(texts.join('\n'))})`,
+      );
+    }
+  }
   for (const s of ours) {
     if (parseCreateTable(s) !== undefined) continue;
+    // Pinned whole above, with their table.
+    if (addedTableNames.includes(onTable(s) ?? '')) continue;
     const t = towardDesign(s);
     // An addition whose body can hide DDL (the role block, a function) must also
     // be the reviewed text: its pin in manifest.ts PINNED_STATEMENTS.
@@ -241,6 +261,12 @@ describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
 
   it('the design defines every manifest table and the §3.4 balance function', () => {
     expect(ourTableNames.filter((t) => !designTables.has(t))).toEqual([]);
+    // An addition is truly outside the design: neither in §0 nor given DDL there.
+    for (const name of addedTableNames) {
+      expect(designTables.has(name), name).toBe(false);
+      expect((REGISTRY_53 as readonly string[]).includes(name), name).toBe(false);
+      expect(MANIFEST[name], name).toBeDefined();
+    }
     expect(
       designStatements.some((s) =>
         s.startsWith('CREATE OR REPLACE FUNCTION assert_group_balanced()'),
@@ -344,6 +370,30 @@ describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
       '003_ledger.sql',
       "CHECK (amount_base > 0 AND amount_base <> 'NaN'),",
       'CHECK (amount_base > 0 AND amount_base >= 0),',
+    ],
+    [
+      'the outbox dedupe index widened to orphaned rows (a re-included transfer is lost)',
+      '008_watcher_outbox.sql',
+      "WHERE kind = 'transfer_detected' AND orphaned_by IS NULL;\nCREATE INDEX chain_events_block_ix",
+      "WHERE kind = 'transfer_detected';\nCREATE INDEX chain_events_block_ix",
+    ],
+    [
+      'an unreviewed index on the outbox',
+      '008_watcher_outbox.sql',
+      'CREATE INDEX chain_events_unrelayed_ix',
+      'CREATE INDEX chain_events_kind_ix ON chain_events (kind);\nCREATE INDEX chain_events_unrelayed_ix',
+    ],
+    [
+      'the payload-consistency CHECK dropped',
+      '008_watcher_outbox.sql',
+      " AND payload->>'dedupe_key' = dedupe_key)",
+      ')',
+    ],
+    [
+      'the reorg ring keyed by number alone',
+      '008_watcher_outbox.sql',
+      'PRIMARY KEY (chain, number)',
+      'PRIMARY KEY (number)',
     ],
   ];
 

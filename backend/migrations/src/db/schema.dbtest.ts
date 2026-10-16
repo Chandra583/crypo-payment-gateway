@@ -466,8 +466,137 @@ describe('GD-69 (characterisation): chain_txs_event_uq includes observed_at, so 
         'SELECT count(*)::text AS n FROM chain_txs WHERE txid = $1',
         [txid],
       );
-      // Two rows today. The watcher's dedupe needs a different key (GD-69); flip this when it lands.
+      // Still two rows: chain_txs is not where dedupe happens. GD-69 was ruled (a)
+      // on 2026-10-16: the watcher outbox chain_events (008) holds the frozen key.
       expect(n.rows[0]?.n).toBe('2');
+    });
+  });
+});
+
+describe('chain_events: the watcher outbox (008, GD-69 (a))', () => {
+  /** A minimal §2.6-shaped row; the payload carries the four columns the CHECK ties it to. */
+  function row(kind: string, dedupeKey: string, blockNumber: number | null) {
+    const id = newId('events');
+    const payload = JSON.stringify({
+      v: 1,
+      event_id: id,
+      kind,
+      chain: CHAIN,
+      dedupe_key: dedupeKey,
+    });
+    return { id, args: [id, CHAIN, kind, dedupeKey, blockNumber, payload] as unknown[] };
+  }
+  const INSERT = `INSERT INTO chain_events (id, chain, kind, dedupe_key, block_number, payload)
+                  VALUES ($1, $2, $3, $4, $5, $6::jsonb)`;
+
+  it('a transfer key is recorded once; the duplicate is refused (23505) and ON CONFLICT absorbs it', async () => {
+    await asAppRwRolledBack(c, async () => {
+      const key = `${CHAIN}:0x${newUlid().toLowerCase()}:3`;
+      await c.query(INSERT, row('transfer_detected', key, 10).args);
+      await c.query('SAVEPOINT dup');
+      expect(await sqlState(c.query(INSERT, row('transfer_detected', key, 10).args))).toBe('23505');
+      await c.query('ROLLBACK TO SAVEPOINT dup');
+      const absorbed = await c.query(
+        `${INSERT} ON CONFLICT (dedupe_key) WHERE kind = 'transfer_detected' AND orphaned_by IS NULL DO NOTHING`,
+        row('transfer_detected', key, 11).args,
+      );
+      expect(absorbed.rowCount).toBe(0);
+    });
+  });
+
+  it('a transfer orphaned by a reorg leaves the index, so its re-inclusion is recorded again', async () => {
+    await asAppRwRolledBack(c, async () => {
+      const key = `${CHAIN}:0x${newUlid().toLowerCase()}:0`;
+      const first = row('transfer_detected', key, 20);
+      await c.query(INSERT, first.args);
+      const reorg = row('reorg_detected', `${CHAIN}:reorg:0x${newUlid().toLowerCase()}`, 19);
+      await c.query(INSERT, reorg.args);
+      await c.query('UPDATE chain_events SET orphaned_by = $1 WHERE id = $2', [reorg.id, first.id]);
+      await c.query(INSERT, row('transfer_detected', key, 21).args);
+      const n = await c.query<{ n: string }>(
+        'SELECT count(*)::text AS n FROM chain_events WHERE dedupe_key = $1',
+        [key],
+      );
+      expect(n.rows[0]?.n).toBe('2');
+    });
+  });
+
+  it('cursor and reorg rows are not deduped (their key is a job id)', async () => {
+    await asAppRwRolledBack(c, async () => {
+      const key = `${CHAIN}:cursor:${Date.now()}`;
+      await c.query(INSERT, row('cursor_advanced', key, null).args);
+      await c.query(INSERT, row('cursor_advanced', key, null).args);
+    });
+  });
+
+  it('refuses a payload that disagrees with its row, a transfer with no block, an unknown kind, a non-evt id', async () => {
+    await asAppRwRolledBack(c, async () => {
+      const r = row('transfer_detected', `${CHAIN}:0xaa:1`, 5);
+      const lying = [...r.args];
+      lying[5] = JSON.stringify({
+        event_id: r.id,
+        kind: 'transfer_detected',
+        chain: CHAIN,
+        dedupe_key: 'other',
+      });
+      await c.query('SAVEPOINT a');
+      expect(await sqlState(c.query(INSERT, lying))).toBe('23514');
+      await c.query('ROLLBACK TO SAVEPOINT a');
+      expect(
+        await sqlState(c.query(INSERT, row('transfer_detected', `${CHAIN}:0xaa:2`, null).args)),
+      ).toBe('23514');
+      await c.query('ROLLBACK TO SAVEPOINT a');
+      expect(await sqlState(c.query(INSERT, row('payment.detected', 'k', 1).args))).toBe('23514');
+      await c.query('ROLLBACK TO SAVEPOINT a');
+      const wrongId = row('cursor_advanced', `${CHAIN}:cursor:1`, null);
+      wrongId.args[0] = newId('chain_txs');
+      expect(await sqlState(c.query(INSERT, wrongId.args))).toBe('23514');
+    });
+  });
+
+  it('only a transfer can be orphaned, and only by an existing event', async () => {
+    await asAppRwRolledBack(c, async () => {
+      const cursor = row('cursor_advanced', `${CHAIN}:cursor:2`, null);
+      await c.query(INSERT, cursor.args);
+      await c.query('SAVEPOINT a');
+      expect(
+        await sqlState(
+          c.query('UPDATE chain_events SET orphaned_by = $1 WHERE id = $1', [cursor.id]),
+        ),
+      ).toBe('23514');
+      await c.query('ROLLBACK TO SAVEPOINT a');
+      const t = row('transfer_detected', `${CHAIN}:0xbb:1`, 7);
+      await c.query(INSERT, t.args);
+      expect(
+        await sqlState(
+          c.query('UPDATE chain_events SET orphaned_by = $1 WHERE id = $2', [
+            newId('events'),
+            t.id,
+          ]),
+        ),
+      ).toBe('23503');
+    });
+  });
+});
+
+describe('chain_recent_blocks: the reorg ring (008, 04-lld §2.11)', () => {
+  it('one block per (chain, number); app_rw inserts, trims and rewinds it', async () => {
+    await asAppRwRolledBack(c, async () => {
+      const put = (n: number, hash: string) =>
+        c.query(
+          'INSERT INTO chain_recent_blocks (chain, number, hash, parent_hash) VALUES ($1, $2, $3, $4)',
+          [CHAIN, n, hash, `p${hash}`],
+        );
+      await put(1, 'h1');
+      await put(2, 'h2');
+      await c.query('SAVEPOINT a');
+      expect(await sqlState(put(2, 'h2b'))).toBe('23505');
+      await c.query('ROLLBACK TO SAVEPOINT a');
+      const gone = await c.query(
+        'DELETE FROM chain_recent_blocks WHERE chain = $1 AND number > $2',
+        [CHAIN, 1],
+      );
+      expect(gone.rowCount).toBe(1);
     });
   });
 });
