@@ -59,6 +59,16 @@ describe('VendorBudget (02-lld §1.3: 70/20/10, degrade at 20 % and 5 %)', () =>
     expect(b.remainingBp('detection')).toBe(5_000);
   });
 
+  it('a clock that moves backwards refills nothing twice (verifier V8)', () => {
+    const clock = new ManualClock(10_000_000);
+    const b = new VendorBudget(clock, config);
+    b.charge('detection', 7_000n);
+    (clock as unknown as { now: number }).now = 0; // jump back
+    expect(b.remainingBp('detection')).toBe(0);
+    (clock as unknown as { now: number }).now = 10_000_000; // and forward to where it was
+    expect(b.remainingBp('detection')).toBe(0);
+  });
+
   it('shares must sum to 100 %', () => {
     expect(
       () =>

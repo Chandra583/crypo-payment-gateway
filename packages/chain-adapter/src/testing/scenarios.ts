@@ -99,9 +99,12 @@ export function describeChainAdapterScenarios(
     t.it('finality never moves backwards, and a reorg may not cross it', async () => {
       const h = await make();
       h.driver.mine(5);
+      const before = await h.adapter.getBlockRef('finalized');
       assert.throws(() => h.driver.setFinalized(h.driver.finalized - 1n));
       const depth = Number(h.driver.head - h.driver.finalized) + 1;
       assert.throws(() => h.driver.reorg(depth));
+      // What the adapter reports did not move either.
+      assert.deepEqual(await h.adapter.getBlockRef('finalized'), before);
     });
 
     t.it('a failed token transfer is included but emits no log', async () => {
@@ -126,19 +129,27 @@ export function describeChainAdapterScenarios(
       assert.ok(!logs.some((l) => l.txHash === tx));
     });
 
-    t.it('broadcasting the same hash twice is accepted once and included once', async () => {
-      const h = await make();
-      const signed = {
-        family: h.adapter.family,
-        rawHex: '00',
-        txHash: h.adapter.family === 'evm' ? `0x${'ab'.repeat(32)}` : 'cd'.repeat(32),
-      };
-      assert.equal((await h.adapter.broadcast(signed)).accepted, true);
-      assert.equal((await h.adapter.broadcast(signed)).accepted, true);
-      assert.deepEqual(await h.adapter.getTxStatus(signed.txHash), { state: 'pending' });
-      h.driver.mine();
-      const status = await h.adapter.getTxStatus(signed.txHash);
-      assert.equal(status.state, 'included');
-    });
+    t.it(
+      'broadcasting the same hash twice: both accepted (idempotent), one pending tx, included once',
+      async () => {
+        const h = await make();
+        const signed = {
+          family: h.adapter.family,
+          rawHex: '00',
+          txHash: h.adapter.family === 'evm' ? `0x${'ab'.repeat(32)}` : 'cd'.repeat(32),
+        };
+        assert.equal((await h.adapter.broadcast(signed)).accepted, true);
+        assert.equal((await h.adapter.broadcast(signed)).accepted, true);
+        assert.deepEqual(await h.adapter.getTxStatus(signed.txHash), { state: 'pending' });
+        const [mined] = h.driver.mine();
+        assert.ok(mined !== undefined);
+        const status = await h.adapter.getTxStatus(signed.txHash);
+        assert.ok(status.state === 'included' && status.block.number === mined.number);
+        // Mining again does not include it a second time.
+        h.driver.mine();
+        const again = await h.adapter.getTxStatus(signed.txHash);
+        assert.ok(again.state === 'included' && again.block.number === mined.number);
+      },
+    );
   });
 }

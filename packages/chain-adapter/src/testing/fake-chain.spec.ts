@@ -15,7 +15,7 @@ describe('FakeChain', () => {
     for (let n = 1n; n <= fake.head; n += 1n) {
       expect(fake.block(n)?.ref.parentHash).toBe(fake.block(n - 1n)?.ref.hash);
     }
-    expect(fake.transferLogs(2n, 2n).map((l) => l.logIndex)).toEqual([0, 1]);
+    expect(fake.transferLogs(2n, 2n).map((l) => l.logIndex)).toEqual([0, 1, 2]);
   });
 
   it('a clone diverges independently', () => {
@@ -25,6 +25,15 @@ describe('FakeChain', () => {
     expect(copy.head).toBe(fake.head + 3n);
     fake.mine();
     expect(copy.block(fake.head)?.ref.hash).not.toBe(fake.block(fake.head)?.ref.hash);
+  });
+
+  it('blocks and refs are frozen, so a clone can share them safely', () => {
+    const { fake } = standardFixture('base-sepolia');
+    const ref = fake.block(1n)?.ref;
+    expect(Object.isFrozen(ref)).toBe(true);
+    expect(() => {
+      (ref as { hash: string }).hash = 'tampered';
+    }).toThrow(TypeError);
   });
 
   it('refuses a reorg at or below finalized unless marked unsafe', () => {

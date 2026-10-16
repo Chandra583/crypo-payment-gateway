@@ -229,11 +229,20 @@ export function describeChainAdapterConformance(
     t.it('filters: contracts, recipients, topic0', async () => {
       const s = await make();
       const { from, to } = s.fixture.stableRange;
+      const norm = (c: string) => (s.adapter.family === 'evm' ? c.toLowerCase() : c);
       const all = await s.adapter.getLogsRange(query(s, from, to));
-      const contracts = new Set(
-        s.fixture.contracts.map((c) => (s.adapter.family === 'evm' ? c.toLowerCase() : c)),
-      );
+      const contracts = new Set(s.fixture.contracts.map(norm));
       for (const log of all) assert.ok(contracts.has(log.contract));
+      // The filter must exclude: the fixture has logs of more than one contract.
+      assert.ok(
+        new Set(all.map((l) => l.contract)).size >= 2,
+        'the stable range has logs of two or more contracts',
+      );
+      const [only] = s.fixture.contracts;
+      assert.ok(only !== undefined);
+      const one = await s.adapter.getLogsRange({ ...query(s, from, to), contracts: [only] });
+      assert.ok(one.length > 0 && one.length < all.length);
+      assert.ok(one.every((l) => l.contract === norm(only)));
       const first = all[0];
       assert.ok(first !== undefined);
       const filtered = await s.adapter.getLogsRange(

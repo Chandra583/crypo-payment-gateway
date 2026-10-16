@@ -1,36 +1,44 @@
 /**
  * Per-vendor health (02-lld §1.3): over a 60 s window, (a) error rate, (b) p95
  * latency, (c) head lag against the best vendor head, (d) rate-limit (429)
- * incidence, folded into a score in [0, 1]. Error, 429 and latency come from
- * the calls inside the window (samples age out, so a vendor recovers as time
- * passes); head lag is a time-decayed EWMA with τ = the window.
+ * incidence, folded into a score in [0, 1]. Errors, 429s and latency come
+ * from the calls inside the window (samples age out, so a vendor recovers as
+ * time passes); head lag is a time-decayed EWMA with τ = the window.
  *
- * The weights and the points at which each factor counts in full are not in
- * the design: they are defaults here, to be ruled (GD-89).
+ * The score is the WORST factor, not a weighted sum: a vendor that fails
+ * every call, or whose head is stuck, must fall below the 0.5 failover line
+ * on that alone, however fast or current its other answers look (verifier
+ * finding V1, 2026-10-16: under a weighted sum a dead vendor answering
+ * instantly with errors scored 0.65 and never failed over).
+ *   error  = (errors incl. 429s) / calls, full at `errorRateFull`  → score 1 − f
+ *   lag    = head lag, full at `headLagFullBlocks` blocks          → score 1 − f
+ *   latency= p95 above the floor, full at floor + span              → score 1 − f × `latencyMaxPenalty`
+ * Latency alone degrades a vendor but cannot fail it over (its maximum
+ * penalty is 0.5). These numbers are defaults pending a ruling (GD-89).
+ * Inputs that are not finite are treated as worst-case, never as NaN.
  */
 import type { Clock } from './clock.js';
 
 export interface HealthConfig {
   windowMs: number;
-  weights: { error: number; rateLimit: number; latency: number; headLag: number };
-  /** Error rate at which the error factor counts in full. */
+  /** Error rate (429s included) at which the score reaches 0. */
   errorRateFull: number;
-  rateLimitRateFull: number;
-  /** p95 latency up to this costs nothing; the factor is full this far above it. */
+  /** Head lag (blocks) at which the score reaches 0. */
+  headLagFullBlocks: number;
+  /** p95 latency up to this costs nothing; the latency factor is full this far above it. */
   latencyFloorMs: number;
   latencySpanMs: number;
-  /** Head lag (blocks) at which the factor counts in full. */
-  headLagFullBlocks: number;
+  /** The most latency alone can take off the score. */
+  latencyMaxPenalty: number;
 }
 
 export const DEFAULT_HEALTH: HealthConfig = {
   windowMs: 60_000,
-  weights: { error: 0.35, rateLimit: 0.15, latency: 0.25, headLag: 0.25 },
   errorRateFull: 0.2,
-  rateLimitRateFull: 0.2,
+  headLagFullBlocks: 5,
   latencyFloorMs: 500,
   latencySpanMs: 2_500,
-  headLagFullBlocks: 5,
+  latencyMaxPenalty: 0.5,
 };
 
 interface CallSample {
@@ -40,7 +48,7 @@ interface CallSample {
   latencyMs: number;
 }
 
-const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
+const clamp01 = (x: number): number => (Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 1);
 
 export class HealthTracker {
   private samples: CallSample[] = [];
@@ -52,20 +60,29 @@ export class HealthTracker {
   ) {}
 
   record(sample: { ok: boolean; rateLimited: boolean; latencyMs: number }): void {
-    this.samples.push({ ...sample, atMs: this.clock.nowMs() });
+    // A latency that is not a finite, non-negative number counts as the worst case.
+    const worst = this.config.latencyFloorMs + this.config.latencySpanMs;
+    const latencyMs =
+      Number.isFinite(sample.latencyMs) && sample.latencyMs >= 0 ? sample.latencyMs : worst;
+    this.samples.push({ ...sample, latencyMs, atMs: this.clock.nowMs() });
     this.prune();
   }
 
   /** `lagBlocks` = best known head − this vendor's head (≥ 0). */
   recordHead(lagBlocks: number): void {
     const now = this.clock.nowMs();
-    const x = Math.max(0, lagBlocks);
+    const x = Number.isFinite(lagBlocks) ? Math.max(0, lagBlocks) : this.config.headLagFullBlocks;
     if (this.lag === undefined) {
       this.lag = { value: x, atMs: now };
       return;
     }
-    const alpha = 1 - Math.exp(-(now - this.lag.atMs) / this.config.windowMs);
-    this.lag = { value: this.lag.value + alpha * (x - this.lag.value), atMs: now };
+    // A clock that moved backwards contributes no decay (never a negative weight).
+    const dt = Math.max(0, now - this.lag.atMs);
+    const alpha = 1 - Math.exp(-dt / this.config.windowMs);
+    this.lag = {
+      value: this.lag.value + alpha * (x - this.lag.value),
+      atMs: Math.max(now, this.lag.atMs),
+    };
   }
 
   /** The score in [0, 1], or null when nothing was observed in the window (never a failover target). */
@@ -75,19 +92,19 @@ export class HealthTracker {
     const lagFresh = this.lag !== undefined && now - this.lag.atMs <= this.config.windowMs;
     if (this.samples.length === 0 && !lagFresh) return null;
     const c = this.config;
-    let penalty = 0;
+    let score = 1;
     if (this.samples.length > 0) {
-      const n = this.samples.length;
-      const errors = this.samples.filter((s) => !s.ok).length;
-      const limited = this.samples.filter((s) => s.rateLimited).length;
-      penalty += c.weights.error * clamp01(errors / n / c.errorRateFull);
-      penalty += c.weights.rateLimit * clamp01(limited / n / c.rateLimitRateFull);
-      penalty += c.weights.latency * clamp01((this.p95() - c.latencyFloorMs) / c.latencySpanMs);
+      const failures = this.samples.filter((s) => !s.ok || s.rateLimited).length;
+      score = Math.min(score, 1 - clamp01(failures / this.samples.length / c.errorRateFull));
+      score = Math.min(
+        score,
+        1 - c.latencyMaxPenalty * clamp01((this.p95() - c.latencyFloorMs) / c.latencySpanMs),
+      );
     }
     if (lagFresh && this.lag !== undefined) {
-      penalty += c.weights.headLag * clamp01(this.lag.value / c.headLagFullBlocks);
+      score = Math.min(score, 1 - clamp01(this.lag.value / c.headLagFullBlocks));
     }
-    return clamp01(1 - penalty);
+    return Math.min(1, Math.max(0, score));
   }
 
   private p95(): number {

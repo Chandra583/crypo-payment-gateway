@@ -46,12 +46,13 @@ export interface StandardFixture {
 }
 
 /**
- * Blocks 1–3 carry token transfers (two in block 2) and a native transfer;
+ * Blocks 1–3 carry token transfers of two contracts (three in block 2) and a native transfer;
  * 20 more blocks are mined, then safe = head − 2 and finalized = head − 5.
  */
 export function standardFixture(chain: ChainKey, salt = 'main'): StandardFixture {
   const next = addressMaker(chain);
   const contract = next();
+  const otherContract = next();
   const holder = next();
   const r1 = next();
   const r2 = next();
@@ -59,13 +60,18 @@ export function standardFixture(chain: ChainKey, salt = 'main'): StandardFixture
     chain,
     numericChainId: FAKE_NUMERIC_CHAIN_ID[chain],
     branchSalt: salt,
-    genesis: { native: { [holder]: 10n ** 24n }, tokens: { [contract]: { [holder]: 10n ** 12n } } },
+    genesis: {
+      native: { [holder]: 10n ** 24n },
+      tokens: { [contract]: { [holder]: 10n ** 12n }, [otherContract]: { [holder]: 10n ** 12n } },
+    },
   });
   const first = fake.submitTokenTransfer({ contract, from: holder, to: r1, amount: 100n });
   fake.submitNative({ from: holder, to: r2, amount: 5n });
   fake.mine();
   fake.submitTokenTransfer({ contract, from: holder, to: r2, amount: 200n });
   fake.submitTokenTransfer({ contract, from: holder, to: r1, amount: 300n });
+  // A second token in the range, so contract filters have something to exclude.
+  fake.submitTokenTransfer({ contract: otherContract, from: holder, to: r2, amount: 50n });
   fake.mine();
   fake.submitTokenTransfer({ contract, from: holder, to: r1, amount: 400n });
   fake.mine();
@@ -74,7 +80,7 @@ export function standardFixture(chain: ChainKey, salt = 'main'): StandardFixture
   fake.setFinalized(fake.head - 5n);
   return {
     fake,
-    contracts: [fake.addr(contract)],
+    contracts: [fake.addr(contract), fake.addr(otherContract)],
     holder: fake.addr(holder),
     recipients: [fake.addr(r1), fake.addr(r2)],
     stableRange: { from: 1n, to: 3n },

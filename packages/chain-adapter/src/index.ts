@@ -70,6 +70,7 @@ export {
   type OpClass,
 } from './pool/budget.js';
 export {
+  ADAPTER_METHODS,
   createProviderPool,
   ProviderPool,
   type AdapterMethod,

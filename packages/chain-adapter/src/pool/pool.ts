@@ -47,6 +47,23 @@ import { DEFAULT_HEALTH, HealthTracker, type HealthConfig } from './health.js';
 
 export type AdapterMethod = Exclude<keyof ChainAdapter, 'chain' | 'family' | 'caps'>;
 
+/** Every adapter method, for checking a cost table (the type below keeps it complete). */
+export const ADAPTER_METHODS = [
+  'getBlockRef',
+  'getBlockWithTxs',
+  'getLogsRange',
+  'getNativeBalance',
+  'getTokenBalance',
+  'getTxStatus',
+  'getTransactionCount',
+  'feeEstimate',
+  'buildTransfer',
+  'broadcast',
+] as const satisfies readonly AdapterMethod[];
+type MissingMethod = Exclude<AdapterMethod, (typeof ADAPTER_METHODS)[number]>;
+const _allMethodsListed: MissingMethod extends never ? true : false = true;
+void _allMethodsListed;
+
 export interface PoolVendor {
   vendorId: string;
   /** Carried from config; the design orders vendors as primary/secondary and gives weight no rule yet. */
@@ -95,6 +112,18 @@ export interface VendorState {
 export async function createProviderPool(options: ProviderPoolOptions): Promise<ProviderPool> {
   if (options.primary.vendorId === options.secondary.vendorId) {
     throw new ChainIdMismatch('the two vendors must be distinct');
+  }
+  // A call that costs more than a bucket can ever hold would wait forever (verifier V7).
+  const shares = options.budget.sharesBp;
+  const smallestShare =
+    (options.budget.cuPerDay *
+      BigInt(Math.min(shares.detection, shares.sweepBroadcast, shares.reconciliation))) /
+    10_000n;
+  for (const method of ADAPTER_METHODS) {
+    const cost = options.costOf(method);
+    if (cost < 0n || cost > options.budget.cuPerSecond || cost > smallestShare) {
+      throw new RangeError(`the cost of ${method} (${cost} CU) does not fit the budget's buckets`);
+    }
   }
   for (const v of [options.primary, options.secondary]) {
     if (v.adapter.chain !== options.chain) {
@@ -187,26 +216,28 @@ export class ProviderPool {
   }
 
   /**
-   * Opens a scan on the active vendor, after the anchor check when the cursor
-   * was last advanced on another vendor.
+   * Opens a scan on the active vendor, after the anchor check whenever the
+   * cursor was not last advanced on this vendor (an unknown vendor, `null`,
+   * is checked too: verifier V3). Private: `scanRange` is the only way in,
+   * because only it can refuse a result a failover overtook (verifier V2).
    */
-  async openScan(cursor: ScanCursor): Promise<ScanSession> {
-    if (this.frozenReason !== undefined)
-      throw new ChainFrozen(`${this.chain} is frozen: ${this.frozenReason}`);
+  private async openScan(cursor: ScanCursor): Promise<ScanSession> {
+    this.assertNotFrozen();
     const state = this.slots[this.policy.active];
     const epoch = this.policy.epoch;
-    if (cursor.vendorPinned !== null && cursor.vendorPinned !== state.vendor.vendorId) {
+    if (cursor.vendorPinned !== state.vendor.vendorId) {
       await this.anchorCheck(state, cursor);
+      // A failover during the check: the check proved nothing about the new active vendor (verifier V6).
+      this.assertSameEpoch(epoch);
     }
-    const guard = <T>(run: () => Promise<T>): Promise<T> => {
-      if (this.frozenReason !== undefined)
-        throw new ChainFrozen(`${this.chain} is frozen: ${this.frozenReason}`);
-      if (this.policy.epoch !== epoch) {
-        throw new RangeAborted(
-          `${this.chain}: failed over during the scan; nothing of this range may be committed`,
-        );
-      }
-      return run();
+    const guard = async <T>(run: () => Promise<T>): Promise<T> => {
+      this.assertNotFrozen();
+      this.assertSameEpoch(epoch);
+      const value = await run();
+      // The call may have been in flight across a failover: its answer is not usable either.
+      this.assertNotFrozen();
+      this.assertSameEpoch(epoch);
+      return value;
     };
     return {
       vendorId: state.vendor.vendorId,
@@ -231,21 +262,44 @@ export class ProviderPool {
   ): Promise<{ vendorId: string; result: T }> {
     const session = await this.openScan(cursor);
     const result = await scan(session);
+    this.assertNotFrozen();
+    this.assertSameEpoch(session.epoch);
+    return { vendorId: session.vendorId, result };
+  }
+
+  /**
+   * Clears a freeze; two distinct people must acknowledge it. Names are
+   * compared after Unicode compatibility normalisation, case folding and
+   * removal of invisible characters, so "alice" and "Alice" are one person
+   * (verifier V4). This is an in-memory latch only: the durable freeze, with
+   * authenticated identities, is P2.T6.S2's.
+   */
+  unfreeze(ack: { ackedBy: readonly string[] }): void {
+    const people = new Set(
+      ack.ackedBy
+        .map((p) =>
+          p
+            .normalize('NFKC')
+            .replace(/[\p{Cf}\p{Z}\s]+/gu, '')
+            .toLowerCase(),
+        )
+        .filter((p) => p !== ''),
+    );
+    if (people.size < 2) throw new RangeError('unfreezing needs two distinct acknowledgers');
+    this.frozenReason = undefined;
+  }
+
+  private assertNotFrozen(): void {
     if (this.frozenReason !== undefined)
       throw new ChainFrozen(`${this.chain} is frozen: ${this.frozenReason}`);
-    if (this.policy.epoch !== session.epoch) {
+  }
+
+  private assertSameEpoch(epoch: number): void {
+    if (this.policy.epoch !== epoch) {
       throw new RangeAborted(
         `${this.chain}: failed over during the scan; nothing of this range may be committed`,
       );
     }
-    return { vendorId: session.vendorId, result };
-  }
-
-  /** Clears a freeze; two distinct people must acknowledge it (the durable freeze lives with P2.T6.S2). */
-  unfreeze(ack: { ackedBy: readonly string[] }): void {
-    const people = new Set(ack.ackedBy.map((p) => p.trim()).filter((p) => p !== ''));
-    if (people.size < 2) throw new RangeError('unfreezing needs two distinct acknowledgers');
-    this.frozenReason = undefined;
   }
 
   /** Meters one call: charges the vendor's budget, times it, records the outcome in its health. */
@@ -276,6 +330,7 @@ export class ProviderPool {
   }
 
   private async anchorCheck(state: VendorState, cursor: ScanCursor): Promise<void> {
+    const epoch = this.policy.epoch;
     const head = await this.call(state, 'detection', 'getBlockRef', (a) => a.getBlockRef('latest'));
     if (head.number < cursor.lastScanned.number) {
       throw new VendorBehind(
@@ -287,7 +342,8 @@ export class ProviderPool {
     );
     if (anchor.hash === cursor.lastScanned.hash) return;
     // A different block at last_scanned: a reorg, unless the vendors disagree about finality itself.
-    const other = this.slots[this.policy.active === 'primary' ? 'secondary' : 'primary'];
+    // The other vendor is the one that is not `state`, whatever the policy says now (verifier V6).
+    const other = state === this.slots.primary ? this.slots.secondary : this.slots.primary;
     const finalizedHere = await this.call(state, 'detection', 'getBlockRef', (a) =>
       a.getBlockRef(cursor.finalized.number),
     );
@@ -306,6 +362,8 @@ export class ProviderPool {
       this.frozenReason = `vendors disagree about finalized block ${cursor.finalized.number}`;
       throw new VendorDivergence(`${this.chain}: ${this.frozenReason}; chain frozen (P1)`);
     }
+    // A failover during the check: retry on the new vendor rather than report a reorg (verifier V6).
+    this.assertSameEpoch(epoch);
     throw new ReorgSuspected(
       `${state.vendor.vendorId} has a different block at last_scanned ${cursor.lastScanned.number}`,
       cursor.lastScanned.number,

@@ -54,8 +54,9 @@ class Bucket {
   }
 
   refill(nowMs: number): void {
+    // A clock that moved backwards refills nothing and does not rewind the mark (verifier V8).
     const elapsed = BigInt(Math.max(0, Math.floor(nowMs - this.lastMs)));
-    this.lastMs = nowMs;
+    this.lastMs = Math.max(this.lastMs, nowMs);
     const full = this.capacity * this.periodMs;
     this.scaled = this.scaled + this.capacity * elapsed;
     if (this.scaled > full) this.scaled = full;

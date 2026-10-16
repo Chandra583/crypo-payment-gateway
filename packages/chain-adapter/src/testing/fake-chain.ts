@@ -1,7 +1,8 @@
 /**
  * A deterministic in-memory chain for tests (RULES.md §8.7 chain simulation):
- * blocks linked by hash, a mempool, safe and finalized heights that never move
- * backwards (§3.15), token Transfer logs with block-level indexes, native
+ * blocks linked by hash, a mempool, a finalized height that never moves
+ * backwards (§3.15) and a safe height that follows the canonical branch (a
+ * reorg may lower it), token Transfer logs with block-level indexes, native
  * transfers, and reorgs. Balances are replayed from the canonical branch, so
  * they are correct after any reorg by construction.
  *
@@ -85,13 +86,14 @@ export class FakeChain {
       for (const [addr, value] of Object.entries(holders)) m.set(this.addr(addr), value);
       this.genesisTokens.set(this.addr(contract), m);
     }
-    const genesis: BlockRef = {
+    const genesis: BlockRef = Object.freeze({
       number: 0n,
       hash: this.hash(`block:0:${this.salt}`),
       parentHash: this.hash('genesis-parent'),
       timestamp: options.genesisTimestampSec ?? 1_767_225_600,
-    };
-    this.blocks.push({ ref: genesis, txs: [] });
+    });
+    // Blocks and refs are frozen: a clone shares them, so nothing may mutate one (verifier).
+    this.blocks.push(Object.freeze({ ref: genesis, txs: Object.freeze([]) }));
   }
 
   /** The address in this chain's normal form (EVM lower-case; TRON base58, validated). */
@@ -168,15 +170,17 @@ export class FakeChain {
         included.push({ tx, success, fee: funded ? fee : 0n, logIndex: index });
       }
       this.mempool = [];
-      const ref: BlockRef = {
+      const ref: BlockRef = Object.freeze({
         number,
         hash: this.hash(
           `block:${number}:${this.salt}:${parent.ref.hash}:${included.map((t) => t.tx.hash).join(',')}`,
         ),
         parentHash: parent.ref.hash,
         timestamp: parent.ref.timestamp + this.blockTimeSec,
-      };
-      this.blocks.push({ ref, txs: included });
+      });
+      this.blocks.push(
+        Object.freeze({ ref, txs: Object.freeze(included.map((t) => Object.freeze(t))) }),
+      );
       out.push(ref);
       if (this.autoLag !== undefined) {
         const lagged = (lag: bigint) => (this.head > lag ? this.head - lag : 0n);
