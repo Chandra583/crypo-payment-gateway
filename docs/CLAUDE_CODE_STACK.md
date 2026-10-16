@@ -183,6 +183,8 @@ Product dependencies are governed by `docs/DEPENDENCY_POLICY.md` (§4.1), but th
 
 P1.T6 (2026-10-14) adds `pg` and `@types/pg` 8.23.1 as **devDependencies of `packages/ledger`**, for its DB test suite only; the library itself has no driver dependency. Same versions as above, so the lockfile only links them; no new package.
 
+P2.T4.S1 (2026-10-16) adds `pg` 8.23.1 as a **runtime dependency of `backend/watcher-evm`** (its store writes the outbox and cursor) and `@types/pg` 8.23.1 as a devDependency. Same pins, so the lockfile only links them; no new package. The A.0-2 sign-off for `pg` (points 3–8) is still pending and now covers this use too.
+
 Install surface: the lockfile gains 34 packages: the three direct ones (node-pg-migrate, pg, `@types/pg`) and 31 transitive (glob, jiti and the yargs set for node-pg-migrate; `pg-*`, `postgres-*`, `pgpass`, `split2`, `xtend` for pg). None has an install, preinstall or postinstall script (two have `prepare`, which does not run on registry installs). `pnpm audit --audit-level high`: no known vulnerabilities (2026-10-14). The other lockfile changes re-key existing eslint/vite/vitest entries because `jiti` is now resolvable as their optional peer; no version changes.
 
 ### 4.5 OpenAPI toolchain — A.0-2 record (P1.T7, prepared 2026-10-15)
