@@ -5,7 +5,7 @@ Shared TypeScript libraries. They are imported by the deployables in `frontend/`
 | Package | Holds | Status |
 |---|---|---|
 | [`shared/`](shared/README.md) | The one vocabulary source: ID prefixes, state enums, ChainKeys, event names | Filled (P1.T2.S1) |
-| [`chain-adapter/`](chain-adapter/README.md) | The frozen `ChainAdapter` interface; viem + TronWeb 6 implementations | Shell |
+| [`chain-adapter/`](chain-adapter/README.md) | The frozen `ChainAdapter` interface; viem + TronWeb 6 implementations | Prep (P2.T3.S1, vendor-free): interface, fakes, conformance suite, pool logic |
 | [`ledger/`](ledger/README.md) | Posting library R1–R9 + `gas_cost` DTO | Shell (P1.T6) |
 | [`api-contract/`](api-contract/README.md) | `openapi.yaml`, the API source of truth, + generated types | Shell (P1.T7) |
 | [`auth/`](auth/README.md) | HMAC canonicalization, key verify, session/step-up helpers | Shell (P1.T7) |
