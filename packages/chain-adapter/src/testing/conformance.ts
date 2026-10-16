@@ -170,6 +170,21 @@ export function describeChainAdapterConformance(
       await rejectsWithCode(adapter.getBlockRef(head.number + 1_000_000n), 'block_not_found');
     });
 
+    // A vendor that clamps a log query to a lagging node's head would return
+    // fewer logs and the watcher would advance past a deposit; it must refuse
+    // instead (watcher-evm verifier V6, GD-91).
+    t.it(
+      'a log query reaching above head is BlockNotFound, never a silently shorter answer',
+      async () => {
+        const s = await make();
+        const head = await s.adapter.getBlockRef('latest');
+        await rejectsWithCode(
+          s.adapter.getLogsRange(query(s, s.fixture.stableRange.from, head.number + 1_000n)),
+          'block_not_found',
+        );
+      },
+    );
+
     t.it('block with transactions: the same ref, base-unit values', async () => {
       const s = await make();
       for (let n = s.fixture.stableRange.from; n <= s.fixture.stableRange.to; n += 1n) {

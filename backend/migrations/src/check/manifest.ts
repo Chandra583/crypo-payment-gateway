@@ -3,6 +3,7 @@
  * against. Changing anything here is a schema decision: it needs the same
  * named human review as the SQL itself (RULES.md §6.10).
  */
+import type { IdTable } from '@gateway/shared';
 
 /** 04-lld §0 canonical registry, verbatim (RULES.md §6.5). design-fidelity.spec.ts re-reads §0. */
 export const REGISTRY_53 = [
@@ -74,6 +75,22 @@ export const REGISTRY_53 = [
 
 export type RegistryTable = (typeof REGISTRY_53)[number];
 
+/**
+ * Tables outside the 04-lld §0 registry, each by an operator ruling (D owns
+ * registry names, so each is also an open registry row for D). The design has
+ * no DDL for them, so design-fidelity.spec.ts pins their reviewed text instead:
+ * `pin` covers the CREATE TABLE and every index and comment on the table, in
+ * file order (the first 16 hex digits of the SHA-256 of the normalised
+ * statements joined by newlines). Changing one is a reviewed schema change.
+ */
+export const REGISTRY_ADDITIONS: Readonly<Record<string, { ruling: string; pin: string }>> = {
+  chain_events: {
+    ruling:
+      'GD-69 (a), operator ruling 2026-10-16: the watcher outbox 02-lld §2.5 puts the unique dedupe index on',
+    pin: 'eca95f409aa53150',
+  },
+};
+
 export const MIGRATION_FILES = [
   '001_catalog_identity.sql',
   '002_money_in_core.sql',
@@ -82,6 +99,7 @@ export const MIGRATION_FILES = [
   '005_ledger_hardening.sql',
   '006_chain_policy.sql',
   '007_chain_catalog.sql',
+  '008_watcher_outbox.sql',
 ] as const;
 
 export type MigrationFile = (typeof MIGRATION_FILES)[number];
@@ -158,11 +176,17 @@ export interface TableSpec {
   readonly scopeIndex?: string;
   /** Partition key for monthly range partitioning (RULES.md §6.8). */
   readonly partitionBy?: string;
+  /**
+   * For `key: 'prefix'`: the id space when the table shares another table's
+   * prefix (IV.3 precedent: `aud_` serves audit_log and signing_audit).
+   */
+  readonly idSpace?: IdTable;
 }
 
 /**
  * The tables migrations create: the 28 of 001–004 (full FK closure; operator
- * decision 2026-10-14) and chain_policy (006, P1.T5.S3).
+ * decision 2026-10-14), chain_policy (006, P1.T5.S3), and chain_recent_blocks
+ * and chain_events (008, P2.T4.S1).
  */
 export const MANIFEST: Readonly<Record<string, TableSpec>> = {
   chains: { migration: '001_catalog_identity.sql', grant: 'R', key: 'natural' },
@@ -213,6 +237,16 @@ export const MANIFEST: Readonly<Record<string, TableSpec>> = {
     key: 'scope',
     scopeIndex: 'chain_policy_scope_uq',
   },
+  // P2.T4.S1 (migration 008). The ring is trimmed and rewound by the watcher.
+  chain_recent_blocks: { migration: '008_watcher_outbox.sql', grant: 'D', key: 'natural' },
+  // Registry addition (REGISTRY_ADDITIONS). Ids are 02-lld §2.6 `evt_` event ids.
+  // Updatable (class O): a reorg marks orphaned rows, the relay sets relayed_at.
+  chain_events: {
+    migration: '008_watcher_outbox.sql',
+    grant: 'O',
+    key: 'prefix',
+    idSpace: 'events',
+  },
 };
 
 /**
@@ -244,6 +278,8 @@ export const FUNCTIONS = [
   'ensure_monthly_partitions',
   'assert_group_balanced',
   'assert_leg_matches_account',
+  // 008: what app_rw may change on a chain_events row (verifier V5).
+  'chain_events_guard',
 ] as const;
 
 export const PINNED_SEARCH_PATH = 'public, pg_temp';
@@ -265,6 +301,7 @@ export const PINNED_STATEMENTS: Readonly<Record<string, string>> = {
   ensure_monthly_partitions: '4c9523d116bd0efa',
   assert_group_balanced: '2c362941e7f81171',
   assert_leg_matches_account: 'df16b53f5e99d09b',
+  chain_events_guard: '0b48f46be2936f50',
 };
 
 /**

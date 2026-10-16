@@ -61,8 +61,9 @@ describe('app_rw privileges', () => {
         WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal`,
     );
     // 8 set_updated_at + ledger_entries_immutable, _no_truncate, ledger_balance_chk,
-    // (migration 005) ledger_entries_leg_matches_account and (006) chain_policy_set_updated_at.
-    expect(triggers.rows.length).toBe(13);
+    // (migration 005) ledger_entries_leg_matches_account, (006) chain_policy_set_updated_at
+    // and (008) chain_events_guard.
+    expect(triggers.rows.length).toBe(14);
     expect(triggers.rows.filter((t) => t.enabled !== 'O')).toEqual([]);
     const functions = await c.query<{ name: string; config: string[] | null }>(
       `SELECT p.proname AS name, p.proconfig AS config FROM pg_proc p
@@ -73,6 +74,7 @@ describe('app_rw privileges', () => {
     expect(functions.rows.map((f) => f.name)).toEqual([
       'assert_group_balanced',
       'assert_leg_matches_account',
+      'chain_events_guard',
       'ensure_monthly_partitions',
       'raise_append_only',
       'set_updated_at',
