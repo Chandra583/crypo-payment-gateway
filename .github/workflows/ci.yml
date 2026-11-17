@@ -93,8 +93,10 @@ jobs:
       - name: Install (lockfile-only — drift fails the build)
         run: pnpm install --frozen-lockfile # docs/DEPENDENCY_POLICY.md §1
       # §2 pins the threshold: fail on high/critical without a recorded,
-      # time-boxed exception. One override is in force and registered in
-      # DEPENDENCY_POLICY §1 (next>postcss, scoped and pinned).
+      # time-boxed exception. Three overrides are in force, each registered
+      # with its reason in DEPENDENCY_POLICY §1 (next>postcss,
+      # express>body-parser, @nestjs/platform-express>multer — all scoped
+      # and pinned).
       - name: pnpm audit (fail on high/critical)
         run: pnpm audit --audit-level high
       - name: Lockfile integrity — registry resolution only

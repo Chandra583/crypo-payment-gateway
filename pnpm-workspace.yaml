@@ -42,5 +42,22 @@ engineStrict: true
 # all three Next apps still build, test and serve GET /v1/health.
 #
 # REMOVE THIS as soon as a 15.x release bumps its own postcss pin past 8.5.23.
+#
+# express@5.2.1 (the pinned peer of @nestjs/platform-express, the HTTP layer of
+# every NestJS service in this repo) pins body-parser to 2.3.0, which carries
+# GHSA-27r3 (high DoS via trailing bytes after a compressed request body;
+# patched >=2.4.0). 2.4.0 is a semver-compatible minor inside the ^2 range
+# express declares. Scope: the express edge only, so no other body-parser
+# consumer is touched. Verified after applying: `pnpm audit` reports 0 high/
+# critical and the api service still builds and serves GET /v1/health.
+#
+# @nestjs/platform-express 12.1.2 declares multer as an optional peer that
+# pnpm auto-installs at 2.4.0, which carries GHSA-q7qp (high DoS via a
+# pending file; patched >=2.5.0). 2.5.0 is a semver-compatible minor. Scope:
+# the @nestjs/platform-express edge only. No service in this repo calls
+# multer today (no file-upload handler exists yet; webhook bodies are raw
+# JSON, 03-lld §2) — the override keeps the auto-installed peer clean.
 overrides:
   next>postcss: 8.5.29
+  express>body-parser: 2.4.0
+  '@nestjs/platform-express>multer': 2.5.0
