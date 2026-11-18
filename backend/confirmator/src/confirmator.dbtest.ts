@@ -176,6 +176,7 @@ describe('reorg rewinds (RULES.md §3.2–§3.3)', () => {
   it('an orphaned credit reverts detected → pending, and the reorg emits no webhook', async () => {
     const f = await world.payment();
     const t = await world.transfer(f.address, 1_000_000n, 100n);
+    await world.ring(50n, 100n); // the watcher trims the ring to cover the fork (GD-91 iii)
     await cursor(100n, 0n);
     await mk().tick();
     expect((await world.state(f.id)).state).toBe('detected');
@@ -183,6 +184,7 @@ describe('reorg rewinds (RULES.md §3.2–§3.3)', () => {
     await world.orphan([t.id], 99n);
     await cursor(99n, 0n); // the chain rewound below the credit
     const r = head(await mk().tick());
+    expect(r.skip).toBeNull(); // fork 99 is above finalized 0 and ring-covered: not catastrophic
     expect(r.moves).toEqual([{ paymentId: f.id, from: 'detected', to: 'pending' }]);
     expect((await world.state(f.id)).state).toBe('pending');
     expect((await world.state(f.id)).received).toBe('0');
@@ -193,12 +195,14 @@ describe('reorg rewinds (RULES.md §3.2–§3.3)', () => {
     const f = await world.payment();
     const deep = await world.transfer(f.address, 600_000n, 100n);
     await world.transfer(f.address, 400_000n, 105n);
+    await world.ring(50n, 105n); // the fork (99) is ring-covered, above finalized 90
     await cursor(105n, 90n);
     await mk().tick();
     expect((await world.state(f.id)).state).toBe('confirming');
 
     await world.orphan([deep.id], 99n);
     const r = head(await mk().tick());
+    expect(r.skip).toBeNull(); // a verifiable rewind, not a catastrophic one
     expect(r.moves).toEqual([{ paymentId: f.id, from: 'confirming', to: 'detected' }]);
     expect((await world.state(f.id)).received).toBe('400000');
   });
@@ -206,28 +210,35 @@ describe('reorg rewinds (RULES.md §3.2–§3.3)', () => {
   it('orphaning every credit reverts confirming → pending in one edge', async () => {
     const f = await world.payment();
     const t = await world.transfer(f.address, 1_000_000n, 100n);
+    await world.ring(50n, 102n);
     await cursor(102n, 90n);
     await mk().tick();
     expect((await world.state(f.id)).state).toBe('confirming');
 
     await world.orphan([t.id], 99n);
     const r = head(await mk().tick());
+    expect(r.skip).toBeNull();
     expect(r.moves).toEqual([{ paymentId: f.id, from: 'confirming', to: 'pending' }]);
     expect((await world.state(f.id)).state).toBe('pending');
   });
 
-  it('a confirmed payment is never re-evaluated: a reorg below it changes nothing', async () => {
+  it('a confirmed payment is never re-evaluated; a fork at/below finalized freezes the chain (I-3)', async () => {
     const f = await world.payment();
     const t = await world.transfer(f.address, 1_000_000n, 100n);
-    await cursor(102n, 100n);
+    await world.ring(50n, 102n);
+    await cursor(102n, 100n); // finalized 100: the credit confirmed at depth on the frontier
     await mk().tick();
     expect((await world.state(f.id)).state).toBe('confirmed');
 
+    // A reorg to 99 forks BELOW finalized (100): catastrophic (I-3, I-10).
+    // The watcher halts and does NOT rewind the cursor (finalized is
+    // monotonic), so the cursor stays put; the freeze is decided from the
+    // reorg row's fork point against the unchanged finalized.
     await world.orphan([t.id], 99n);
-    await cursor(99n, 0n);
     const r = head(await mk().tick());
-    expect(r.moves).toEqual([]);
-    expect((await world.state(f.id)).state).toBe('confirmed');
+    expect(r.skip).toMatch(/frozen:fork_below_finalized/);
+    expect((await world.state(f.id)).state).toBe('confirmed'); // I-3: confirmed holds
+    expect((await world.status()).status).toBe('frozen');
   });
 });
 
@@ -393,6 +404,128 @@ describe('malformed outbox rows (verifier round 2026-11-17: chain-wide liveness)
     expect(head(r.problems).problem).toMatch(/malformed credit/);
     expect((await world.state(a.id)).state).toBe('pending');
     expect((await world.state(b.id)).state).toBe('detected'); // b still advanced
+  });
+});
+
+/** An address no payment owns (02-lld §4.6: a stray deposit target). */
+const STRAY_ADDRESS = `0x${'11'.repeat(20)}`;
+
+describe('the durable chain freeze (GD-95, 02-lld §4.4)', () => {
+  it('a reorg fork at the finalized frontier promotes the chain to frozen and skips the tick', async () => {
+    const f = await world.payment();
+    await world.transfer(f.address, 1_000_000n, 100n);
+    await cursor(100n, 100n); // finalized 100: a fork AT 100 is at the frontier
+    const f1 = head(await mk().tick());
+    expect(f1.skip).toBeNull(); // healthy first tick
+    expect((await world.state(f.id)).state).toBe('detected');
+
+    // A catastrophic reorg: fork AT finalized (100 <= 100) -> freeze (I-3).
+    const reorg = await world.reorgAt(100n);
+    await world.orphanBy(reorg, []);
+    const r = head(await mk().tick());
+    expect(r.skip).toMatch(/frozen:fork_below_finalized/);
+    expect((await world.status()).status).toBe('frozen');
+    // Nothing moved on the frozen tick: the detected payment is left as it is.
+    expect((await world.state(f.id)).state).toBe('detected');
+  });
+
+  it('a ring gap (a reorg the ring cannot cover) is unverifiable and promotes to frozen', async () => {
+    await cursor(100n, 0n); // finalized 0: a fork of 50 is above finalized
+    // No ring seeded -> ringOldest is null -> the rewind depth is unknown.
+    const reorg = await world.reorgAt(50n);
+    await world.orphanBy(reorg, []);
+    const r = head(await mk().tick());
+    expect(r.skip).toMatch(/frozen:ring_gap/);
+    expect((await world.status()).status).toBe('frozen');
+  });
+
+  it('a fork ABOVE finalized with the ring intact proceeds (normal reorg, outbox recompute)', async () => {
+    const f = await world.payment();
+    const t = await world.transfer(f.address, 1_000_000n, 100n);
+    await world.ring(95n, 100n); // ring covers 95..100
+    await cursor(100n, 0n); // finalized 0: a fork of 99 is well above it
+    await mk().tick();
+    expect((await world.state(f.id)).state).toBe('detected');
+    // A normal reorg at 99 orphans the credit (the outbox rewind) and the chain
+    // is NOT catastrophic: the confirmator reverts the payment, stays active.
+    const reorg = await world.reorgAt(99n);
+    await world.orphanBy(reorg, [t.id]);
+    const r = head(await mk().tick());
+    expect(r.skip).toBeNull(); // proceeded, not frozen
+    expect((await world.status()).status).toBe('active');
+    expect((await world.state(f.id)).state).toBe('pending'); // reverted
+  });
+
+  it('clearFreeze: two distinct operators return a frozen chain to active', async () => {
+    await cursor(100n, 0n);
+    await world.setStatus('frozen', 'frozen:fork_below_finalized evt_x');
+    const c = mk();
+    // Same operator twice is refused (throws): the gate is two DISTINCT people.
+    await expect(c.clearFreeze(CHAIN, ['ops-x', 'ops-x'])).rejects.toThrow(/distinct/);
+    expect((await world.status()).status).toBe('frozen'); // unchanged
+    // Two distinct operators: clears, and records both in the cursor.
+    expect(await c.clearFreeze(CHAIN, ['ops-a', 'ops-b'])).toBe(true);
+    expect((await world.status()).status).toBe('active');
+    expect((await world.status()).haltReason).toMatch(/resumed:ops-a\|ops-b/);
+  });
+
+  it('clearFreeze on a non-frozen chain is a no-op (returns false)', async () => {
+    await cursor(100n, 0n);
+    expect(await mk().clearFreeze(CHAIN, ['ops-a', 'ops-b'])).toBe(false);
+    expect((await world.status()).status).toBe('active');
+  });
+
+  it('a watcher halt (non-divergence) skips the tick but is not a promote', async () => {
+    await cursor(100n, 0n);
+    await world.setStatus('halted', 'vendor behind');
+    const r = head(await mk().tick());
+    expect(r.skip).toMatch(/skipped:halted:vendor behind/);
+    expect((await world.status()).status).toBe('halted'); // not promoted to frozen
+  });
+
+  it('a watcher halt on a vendor divergence promotes to frozen', async () => {
+    await cursor(100n, 0n);
+    await world.setStatus('halted', 'vendor_divergence');
+    const r = head(await mk().tick());
+    expect(r.skip).toMatch(/frozen:vendor_divergence/);
+    expect((await world.status()).status).toBe('frozen');
+  });
+});
+
+describe('the §4.6 stray deposit queue (GD-96)', () => {
+  it('a transfer to an address no live payment owns opens a manual_match row', async () => {
+    await cursor(100n, 0n);
+    await world.transfer(STRAY_ADDRESS, 500_000n, 100n, { detector: 'logs' });
+    const r = head(await mk().tick());
+    expect(r.straysOpened).toBe(1);
+    const rows = await world.manualMatches();
+    expect(rows).toHaveLength(1);
+    expect(head(rows).status).toBe('open');
+    expect(head(rows).address).toBe(STRAY_ADDRESS);
+  });
+
+  it("a transfer to a live payment is NOT a stray (it is that payment's credit)", async () => {
+    const f = await world.payment();
+    await cursor(100n, 0n);
+    await world.transfer(f.address, 1_000_000n, 100n, { detector: 'logs' });
+    const r = head(await mk().tick());
+    expect(r.straysOpened).toBe(0);
+    expect(await world.manualMatches()).toEqual([]);
+  });
+
+  it('manual_match is idempotent: a second tick does not re-open the same stray', async () => {
+    await cursor(100n, 0n);
+    await world.transfer(STRAY_ADDRESS, 500_000n, 100n, { detector: 'logs' });
+    expect(head(await mk().tick()).straysOpened).toBe(1);
+    expect(head(await mk().tick()).straysOpened).toBe(0);
+    expect(await world.manualMatches()).toHaveLength(1);
+  });
+
+  it('a balance-detector transfer is never opened as a stray (§3.6: balance hits go to manual match only)', async () => {
+    await cursor(100n, 0n);
+    await world.transfer(STRAY_ADDRESS, 500_000n, 100n, { detector: 'balance' });
+    const r = head(await mk().tick());
+    expect(r.straysOpened).toBe(0);
   });
 });
 

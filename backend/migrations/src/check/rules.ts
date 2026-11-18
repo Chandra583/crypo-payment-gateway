@@ -944,15 +944,15 @@ function checkDown(p: ParsedMigration, add: Add): void {
               ? upTexts.some((u) =>
                   u.startsWith(`ALTER TABLE ${dCol[1] as string} ADD COLUMN ${dCol[2] as string} `),
                 )
-            : dFn !== null
-              ? upTexts.some((u) =>
-                  new RegExp(`^CREATE (?:OR REPLACE )?FUNCTION ${dFn[1] as string}\\(`).test(u),
-                )
-              : s === 'REVOKE USAGE ON SCHEMA public FROM app_rw'
-                ? upTexts.includes('GRANT USAGE ON SCHEMA public TO app_rw')
-                : s === 'DROP EXTENSION citext'
-                  ? upTexts.includes('CREATE EXTENSION IF NOT EXISTS citext')
-                  : true;
+              : dFn !== null
+                ? upTexts.some((u) =>
+                    new RegExp(`^CREATE (?:OR REPLACE )?FUNCTION ${dFn[1] as string}\\(`).test(u),
+                  )
+                : s === 'REVOKE USAGE ON SCHEMA public FROM app_rw'
+                  ? upTexts.includes('GRANT USAGE ON SCHEMA public TO app_rw')
+                  : s === 'DROP EXTENSION citext'
+                    ? upTexts.includes('CREATE EXTENSION IF NOT EXISTS citext')
+                    : true;
     if (!made) add('down-symmetry', f, `the down section drops what its up never created: ${s}`);
   }
   // Objects added to a table an earlier migration created are not removed by

@@ -41,6 +41,7 @@ import {
   type PaymentState,
 } from '@gateway/shared';
 import { evaluate, type ChainCursor, type Credit, type Evaluation } from './classify.js';
+import { categorizeFreeze } from './freeze.js';
 import { isLiveState, pathTo } from './path.js';
 
 export interface DbClient {
@@ -64,6 +65,8 @@ export interface ConfirmatorDeps {
   readonly chains: readonly ChainKey[];
   /** Payments evaluated per chain per tick. */
   readonly batch?: number;
+  /** Stray transfers (02-lld §4.6, GD-96) opened into `manual_match` per chain per tick. */
+  readonly strayBatch?: number;
 }
 
 /** §4.3: credits count until `expires_at` + this (default 15 min). */
@@ -81,6 +84,14 @@ export interface TickResult {
   readonly moves: readonly Move[];
   /** Payments that could not be evaluated (fail closed), with why. */
   readonly problems: readonly { paymentId: string; problem: string }[];
+  /**
+   * GD-95: non-null when this chain's tick was skipped by the durable freeze
+   * (`frozen`) or the watcher's halt (`halted`), or when this tick PROMOTED
+   * the chain to `frozen` (the verdict's reason). No payment moved.
+   */
+  readonly skip: string | null;
+  /** GD-96: stray deposits opened into `manual_match` this tick (0 when the chain is skipped). */
+  readonly straysOpened: number;
 }
 
 /** A payment the confirmator cannot evaluate: left as it is, and surfaced. */
@@ -106,6 +117,7 @@ function int(row: Row, column: string): number {
 
 export class Confirmator {
   private readonly batch: number;
+  private readonly strayBatch: number;
 
   constructor(private readonly deps: ConfirmatorDeps) {
     for (const chain of deps.chains) {
@@ -113,6 +125,7 @@ export class Confirmator {
         throw new RangeError(`${chain}: only EVM chains in this slice (TRON needs P2.T5)`);
     }
     this.batch = deps.batch ?? 500;
+    this.strayBatch = deps.strayBatch ?? 500;
   }
 
   async tick(): Promise<TickResult[]> {
@@ -122,6 +135,13 @@ export class Confirmator {
   }
 
   private async tickChain(chain: ChainKey): Promise<TickResult> {
+    // GD-95: the durable freeze gate. Under the cursor's row lock, read the
+    // chain's frozen/halted status, its latest reorg, and the ring floor, and
+    // categorize. A catastrophic fact (fork at/below finalized, a ring gap, a
+    // vendor divergence) is promoted to `frozen` in this same transaction —
+    // the in-memory watcher latch becomes the durable record (closes GD-91 ix).
+    const gate = await this.freezeGate(chain);
+    if (gate !== undefined) return gate;
     const policy = CONFIRMATION_POLICY[chain];
     const ids = await this.candidates(chain);
     const moves: Move[] = [];
@@ -134,7 +154,193 @@ export class Confirmator {
         problems.push({ paymentId: id, problem: error.message });
       }
     }
-    return { chain, evaluated: ids.length, moves, problems };
+    const strays = await this.openStrays(chain);
+    return { chain, evaluated: ids.length, moves, problems, skip: null, straysOpened: strays };
+  }
+
+  /**
+   * The GD-95 freeze gate. Reads the cursor (held `FOR UPDATE` so the
+   * `frozen` write is atomic with the decision), the latest live
+   * `reorg_detected` row, and the ring's oldest block; categorizes; and —
+   * when it promotes `active`/`halted` to `frozen` — writes the new status
+   * and commits in this transaction, then returns a skip `TickResult`.
+   * Returns `undefined` to proceed.
+   */
+  private async freezeGate(chain: ChainKey): Promise<TickResult | undefined> {
+    const c = await this.deps.db.connect();
+    try {
+      await c.query('BEGIN');
+      try {
+        const cur = (
+          await c.query(
+            `SELECT status, halt_reason, finalized_number::text AS fn
+               FROM chain_cursors WHERE chain = $1 FOR UPDATE`,
+            [chain],
+          )
+        ).rows[0] as Row | undefined;
+        if (cur === undefined) {
+          // No cursor yet: the watcher has not started this chain. Nothing to
+          // freeze; the payment tick will find no cursor and stay put (S1 path).
+          await c.query('COMMIT');
+          return undefined;
+        }
+        const status = text(cur, 'status') as 'active' | 'halted' | 'frozen';
+        const haltReason = textOrNull(cur, 'halt_reason');
+        const finalized = BigInt(text(cur, 'fn'));
+        // The FOR UPDATE above serializes the gate across confirmator
+        // replicas: two replicas cannot both read 'active' and both promote.
+        const reorg = await this.latestReorg(c, chain);
+        const ringOldest = await this.ringOldest(c, chain);
+        const verdict = categorizeFreeze({ status, haltReason, finalized, reorg, ringOldest });
+        if (verdict.kind === 'promote') {
+          await c.query('UPDATE chain_cursors SET status = $2, halt_reason = $3 WHERE chain = $1', [
+            chain,
+            'frozen',
+            verdict.reason,
+          ]);
+        }
+        // A skip (frozen / halted) and a promote both stop this chain's tick
+        // for this tick: no candidate read, no payment may move. The promote
+        // is committed with the decision that found it.
+        if (verdict.kind !== 'proceed') {
+          await c.query('COMMIT');
+          const skip =
+            verdict.kind === 'promote'
+              ? verdict.reason
+              : `skipped:${verdict.reason}${
+                  verdict.reason === 'halted' && haltReason !== null ? `:${haltReason}` : ''
+                }`;
+          return { chain, evaluated: 0, moves: [], problems: [], skip, straysOpened: 0 };
+        }
+        await c.query('COMMIT');
+        return undefined;
+      } catch (error) {
+        await c.query('ROLLBACK');
+        throw error;
+      }
+    } finally {
+      c.release();
+    }
+  }
+
+  /** The chain's latest live `reorg_detected` row, or null. */
+  private async latestReorg(
+    c: DbClient,
+    chain: ChainKey,
+  ): Promise<{ eventId: string; forkNumber: bigint | null } | null> {
+    const row = (
+      await c.query(
+        `SELECT id, payload->'fork_point'->>'number' AS fork
+           FROM chain_events
+          WHERE chain = $1 AND kind = 'reorg_detected' AND orphaned_by IS NULL
+          ORDER BY observed_at DESC, id DESC LIMIT 1`,
+        [chain],
+      )
+    ).rows[0] as Row | undefined;
+    if (row === undefined) return null;
+    const fork = textOrNull(row, 'fork');
+    return { eventId: text(row, 'id'), forkNumber: fork === null ? null : BigInt(fork) };
+  }
+
+  /** The reorg ring's oldest surviving block (`02-lld §4.4` window floor). */
+  private async ringOldest(c: DbClient, chain: ChainKey): Promise<bigint | null> {
+    const row = (
+      await c.query(`SELECT MIN(number)::text AS n FROM chain_recent_blocks WHERE chain = $1`, [
+        chain,
+      ])
+    ).rows[0] as Row | undefined;
+    const n = row === undefined ? null : textOrNull(row, 'n');
+    return n === null ? null : BigInt(n);
+  }
+
+  /**
+   * GD-96 (02-lld §4.6): a **stray** is a live, logs- or block-scan-detected
+   * erc20 transfer whose (recipient address, token) pair no live payment
+   * (`pending|detected|confirming`) on the chain expects — a late,
+   * wrong-asset, or no-payment deposit. It is never auto-credited: one
+   * `manual_match` row per `(chain, tx_ref)` is opened for the ops review
+   * (the console that attaches or dismisses lands in P5). Idempotent — the
+   * partial unique index makes a second tick a no-op while a row is open.
+   * Counts the rows this tick opened.
+   */
+  private async openStrays(chain: ChainKey): Promise<number> {
+    const c = await this.deps.db.connect();
+    let opened = 0;
+    try {
+      const rows = (
+        await c.query(
+          `SELECT e.payload->>'to' AS dst, e.dedupe_key AS key
+             FROM chain_events e
+            WHERE e.chain = $1 AND e.kind = 'transfer_detected' AND e.orphaned_by IS NULL
+              AND e.payload->'asset'->>'kind' = 'erc20'
+              AND e.payload->'tx'->>'detector' IN ('logs','blockscan')
+              AND NOT EXISTS (
+                    SELECT 1 FROM payments p
+                       JOIN assets a ON a.id = p.asset_id
+                       JOIN deposit_addresses d ON d.id = p.deposit_address_id
+                      WHERE p.state IN ('pending','detected','confirming')
+                        AND a.chain_id = e.chain
+                        AND a.kind = 'erc20'
+                        AND a.contract_address = e.payload->'asset'->>'contract'
+                        AND lower(d.address) = lower(e.payload->>'to'))
+            ORDER BY e.block_number, e.dedupe_key
+            LIMIT $2`,
+          [chain, this.strayBatch],
+        )
+      ).rows as Row[];
+      for (const row of rows) {
+        const dst = textOrNull(row, 'dst');
+        const key = textOrNull(row, 'key');
+        if (dst === null || key === null) continue;
+        const r = await c.query(
+          `INSERT INTO manual_match (id, chain, address, tx_ref, status)
+           VALUES ($1, $2, $3, $4, 'open')
+           ON CONFLICT (chain, tx_ref) WHERE status = 'open' DO NOTHING`,
+          [newId('manual_match'), chain, dst, key],
+        );
+        opened += r.rowCount ?? 0;
+      }
+      return opened;
+    } finally {
+      c.release();
+    }
+  }
+
+  /**
+   * GD-95: the two-person resume of a `frozen` chain. `ackedBy` must name two
+   * DISTINCT operator ids; the same id twice is refused. The chain's `status`
+   * returns to `active`, `halt_reason` is cleared, and the resume is recorded
+   * in the cursor's `halt_reason` (the audit_log table lands with P2.T1/signer;
+   * until then the durable record is here). Returns true when it cleared.
+   */
+  async clearFreeze(chain: ChainKey, ackedBy: readonly [string, string]): Promise<boolean> {
+    const [a, b] = ackedBy;
+    if (a === undefined || b === undefined)
+      throw new RangeError('clearFreeze needs two operator ids');
+    if (a === b) throw new RangeError('the two resume acks must be distinct operators');
+    const c = await this.deps.db.connect();
+    try {
+      await c.query('BEGIN');
+      try {
+        const r = await c.query(
+          `UPDATE chain_cursors
+              SET status = 'active', halt_reason = $2
+            WHERE chain = $1 AND status = 'frozen'`,
+          [chain, `resumed:${a}|${b}`],
+        );
+        if (r.rowCount !== 1) {
+          await c.query('ROLLBACK');
+          return false; // not frozen (or no cursor): nothing to clear
+        }
+        await c.query('COMMIT');
+        return true;
+      } catch (error) {
+        await c.query('ROLLBACK');
+        throw error;
+      }
+    } finally {
+      c.release();
+    }
   }
 
   /**

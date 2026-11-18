@@ -85,7 +85,9 @@ export class World {
       CHAIN,
     ]);
     await o.query('DELETE FROM chain_events WHERE chain = $1', [CHAIN]);
+    await o.query('DELETE FROM chain_recent_blocks WHERE chain = $1', [CHAIN]);
     await o.query('DELETE FROM chain_cursors WHERE chain = $1', [CHAIN]);
+    await o.query('DELETE FROM manual_match WHERE chain = $1', [CHAIN]);
     await o.query('UPDATE payments SET deposit_address_id = NULL WHERE id = ANY($1::text[])', [
       this.payments,
     ]);
@@ -157,7 +159,12 @@ export class World {
     return { id, address, addressId };
   }
 
-  /** The watcher's cursor for the chain. */
+  /**
+   * The watcher's cursor for the chain. A cursor advance means the watcher's
+   * scan is healthy again, so the fast-path halt is cleared to `active`
+   * (009's up shape keeps the column; a durable `frozen` is NOT cleared by an
+   * advance — that is the point of the freeze: only a two-person resume).
+   */
   async cursor(lastScanned: bigint, safe: bigint | null, finalized: bigint): Promise<void> {
     await this.owner.query(
       `INSERT INTO chain_cursors (chain, last_scanned_number, last_scanned_hash, safe_number, finalized_number, finalized_hash)
@@ -165,6 +172,44 @@ export class World {
        ON CONFLICT (chain) DO UPDATE SET last_scanned_number = $2, safe_number = $3, finalized_number = $4`,
       [CHAIN, lastScanned.toString(), safe === null ? null : safe.toString(), finalized.toString()],
     );
+    // A scan means the watcher is healthy: clear the transient halt, keep a
+    // durable frozen (009: only a two-person resume unfreezes, 02-lld §4.4).
+    await this.owner.query(
+      "UPDATE chain_cursors SET status = 'active', halt_reason = NULL WHERE chain = $1 AND status = 'halted'",
+      [CHAIN],
+    );
+  }
+
+  /** Seed the reorg ring with a run of blocks `[from, to]` (one fake hash each). */
+  async ring(from: bigint, to: bigint, chain: string = CHAIN): Promise<void> {
+    for (let n = from; n <= to; n += 1n) {
+      await this.owner.query(
+        `INSERT INTO chain_recent_blocks (chain, number, hash, parent_hash)
+         VALUES ($1, $2, 'h' || $3, 'p' || $3)
+         ON CONFLICT (chain, number) DO NOTHING`,
+        [chain, n.toString(), n.toString()],
+      );
+    }
+  }
+
+  /** Set the cursor's freeze status directly (what a halt/freeze write leaves). */
+  async setStatus(
+    status: 'active' | 'halted' | 'frozen',
+    haltReason: string | null = null,
+  ): Promise<void> {
+    await this.owner.query(
+      'UPDATE chain_cursors SET status = $2, halt_reason = $3 WHERE chain = $1',
+      [CHAIN, status, haltReason],
+    );
+  }
+
+  /** The chain's `manual_match` rows (009, GD-96). */
+  async manualMatches(): Promise<{ txRef: string; status: string; address: string }[]> {
+    const r = await this.owner.query<{ tx_ref: string; status: string; address: string }>(
+      'SELECT tx_ref, status, address FROM manual_match WHERE chain = $1 ORDER BY tx_ref',
+      [CHAIN],
+    );
+    return r.rows.map((x) => ({ txRef: x.tx_ref, status: x.status, address: x.address }));
   }
 
   /** A `transfer_detected` row as the watcher writes it. Returns the event id. */
@@ -213,8 +258,13 @@ export class World {
     return { id: event.event_id, dedupeKey };
   }
 
-  /** A reorg that orphans the given transfer rows (what the watcher's rewind does). */
-  async orphan(transferIds: string[], forkBlock: bigint): Promise<void> {
+  /**
+   * A `reorg_detected` row (what the watcher's rewind writes) at the given fork
+   * point. Returns the reorg event id. Use `orphan` for the combined insert +
+   * orphan-mark; use this when a test wants the reorg row alone (the freeze
+   * gate reads it) and marks orphans separately.
+   */
+  async reorgAt(forkBlock: bigint): Promise<string> {
     const ref = { number: forkBlock.toString(), hash: hex(32), parent_hash: hex(32) };
     const event: ReorgDetectedEvent = {
       v: CHAIN_EVENT_SCHEMA_VERSION,
@@ -237,10 +287,34 @@ export class World {
        VALUES ($1, $2, 'reorg_detected', $3, $4, $5::jsonb)`,
       [event.event_id, CHAIN, event.dedupe_key, forkBlock.toString(), JSON.stringify(event)],
     );
+    return event.event_id;
+  }
+
+  /** A `reorg_detected` row that orphans the given transfer rows (the watcher's rewind). */
+  async orphan(transferIds: string[], forkBlock: bigint): Promise<void> {
+    const id = await this.reorgAt(forkBlock);
     await this.owner.query('UPDATE chain_events SET orphaned_by = $1 WHERE id = ANY($2::text[])', [
-      event.event_id,
+      id,
       transferIds,
     ]);
+  }
+
+  /** Orphan transfer rows by a reorg event written directly (for a ring-gap test). */
+  async orphanBy(reorgEventId: string, transferIds: string[]): Promise<void> {
+    await this.owner.query('UPDATE chain_events SET orphaned_by = $1 WHERE id = ANY($2::text[])', [
+      reorgEventId,
+      transferIds,
+    ]);
+  }
+
+  /** The cursor's freeze columns (009). */
+  async status(): Promise<{ status: string; haltReason: string | null }> {
+    const r = await this.owner.query<{ status: string; halt_reason: string | null }>(
+      `SELECT status, halt_reason FROM chain_cursors WHERE chain = $1`,
+      [CHAIN],
+    );
+    if (r.rows[0] === undefined) return { status: 'active', haltReason: null };
+    return { status: r.rows[0].status, haltReason: r.rows[0].halt_reason };
   }
 
   async state(paymentId: string): Promise<{ state: string; received: string }> {
