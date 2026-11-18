@@ -94,6 +94,22 @@ const ADDITIONS: readonly (readonly [RegExp, string])[] = [
     /^COMMENT ON COLUMN chain_policy\.dust_floor_base_units IS 'Base units of the row''s asset; on a chain-wide row \(asset_id NULL\), of the chain''s native coin, and it applies to that coin only\. An asset row overrides the chain-wide row, the native coin''s own row included\. A token without its own row is unconfigured: readers refuse it, never fall back \(operator ruling 2026-10-15, GD-81\)\.'$/,
     'GD-81: what a chain-wide dust floor means, and that an asset row overrides it',
   ],
+  // Migration 009 (P2.T6.S2, operator rulings 2026-11-17, GD-95/96): the
+  // durable chain freeze on chain_cursors. (The manual_match table, its index
+  // and comment are a REGISTRY_ADDITIONS entry pinned in manifest.ts; its GRANT
+  // matches the grant-class addition above.)
+  [
+    /^ALTER TABLE chain_cursors ADD COLUMN (status TEXT NOT NULL DEFAULT 'active'|halt_reason TEXT)$/,
+    'GD-95: the durable freeze columns (the watcher halt is in-memory, GD-91 ix)',
+  ],
+  [
+    /^ALTER TABLE chain_cursors ADD CONSTRAINT chain_cursors_status_check CHECK \(status IN \('active','halted','frozen'\)\) NOT VALID$/,
+    'GD-95: the status CHECK, expand-only (NOT VALID, then validated)',
+  ],
+  [
+    /^ALTER TABLE chain_cursors VALIDATE CONSTRAINT chain_cursors_status_check$/,
+    'GD-95: the status CHECK, expand-only',
+  ],
 ];
 
 /** Canonical spacing outside literals: no space inside parentheses or around commas. */
@@ -403,6 +419,31 @@ describe(`DDL fidelity to ${DESIGN_PATH}`, () => {
       '008_watcher_outbox.sql',
       'PRIMARY KEY (chain, number)',
       'PRIMARY KEY (number)',
+    ],
+    // Migration 009 (P2.T6.S2, GD-95/96): the freeze and the ops-review queue.
+    [
+      'the freeze default no longer active (a chain starts frozen)',
+      '009_confirmator_freeze_match.sql',
+      "ALTER TABLE chain_cursors ADD COLUMN status TEXT NOT NULL DEFAULT 'active';",
+      "ALTER TABLE chain_cursors ADD COLUMN status TEXT NOT NULL DEFAULT 'frozen';",
+    ],
+    [
+      'the status CHECK widened past the three gate states',
+      '009_confirmator_freeze_match.sql',
+      "CHECK (status IN ('active','halted','frozen')) NOT VALID;",
+      "CHECK (status IN ('active','halted','frozen','paused')) NOT VALID;",
+    ],
+    [
+      'the open-row uniqueness dropped (a stray deposit opens many rows)',
+      '009_confirmator_freeze_match.sql',
+      "CREATE UNIQUE INDEX manual_match_open_uq ON manual_match (chain, tx_ref) WHERE status = 'open';",
+      'CREATE INDEX manual_match_open_uq ON manual_match (chain, tx_ref);',
+    ],
+    [
+      'the manual_match reviewed text edited (the pin must catch any rewrite)',
+      '009_confirmator_freeze_match.sql',
+      "CHECK (id ~ '^mmt_[0-7][0-9A-HJKMNP-TV-Z]{25}$')",
+      "CHECK (id ~ '^mmt_[0-7][0-9A-HJKMNP-TV-Z]{25}$') AND true",
     ],
   ];
 

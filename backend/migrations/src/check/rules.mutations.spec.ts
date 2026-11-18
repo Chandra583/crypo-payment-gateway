@@ -793,6 +793,46 @@ const M: readonly Mutation[] = [
     rule: 'statement-shape',
     message: 'acts on payments',
   },
+  // --- Migration 009 (P2.T6.S2, GD-95/96).
+  {
+    name: '009: a floating type smuggled in through the freeze column',
+    file: '009_confirmator_freeze_match.sql',
+    find: 'ALTER TABLE chain_cursors ADD COLUMN halt_reason TEXT;',
+    replace: 'ALTER TABLE chain_cursors ADD COLUMN halt_reason DOUBLE PRECISION;',
+    rule: 'statement-shape',
+  },
+  {
+    name: '009: two actions smuggled into one ADD COLUMN statement',
+    file: '009_confirmator_freeze_match.sql',
+    find: "ALTER TABLE chain_cursors ADD COLUMN status TEXT NOT NULL DEFAULT 'active';",
+    replace:
+      "ALTER TABLE chain_cursors ADD COLUMN status TEXT NOT NULL DEFAULT 'active', ADD COLUMN x TEXT;",
+    rule: 'statement-shape',
+    message: 'exactly one action',
+  },
+  {
+    name: '009: the down section drops a column 002 added (outlives the migration)',
+    file: '009_confirmator_freeze_match.sql',
+    find: 'ALTER TABLE chain_cursors DROP COLUMN status;\n',
+    replace:
+      'ALTER TABLE chain_cursors DROP COLUMN updated_at;\nALTER TABLE chain_cursors DROP COLUMN status;\n',
+    rule: 'down-symmetry',
+    message: 'never created',
+  },
+  {
+    name: '009: DELETE granted on the ops-review queue (class O)',
+    file: '009_confirmator_freeze_match.sql',
+    find: 'GRANT SELECT, INSERT, UPDATE ON manual_match TO app_rw;',
+    replace: 'GRANT SELECT, INSERT, UPDATE, DELETE ON manual_match TO app_rw;',
+    rule: 'grants',
+  },
+  {
+    name: '009: manual_match ids outside the mmt_ space',
+    file: '009_confirmator_freeze_match.sql',
+    find: "CHECK (id ~ '^mmt_[0-7][0-9A-HJKMNP-TV-Z]{25}$')",
+    replace: "CHECK (id ~ '^mm_[0-7][0-9A-HJKMNP-TV-Z]{25}$')",
+    rule: 'id-check',
+  },
 ];
 
 describe('every convention rule is proven to fire (RULES.md §8.11)', () => {

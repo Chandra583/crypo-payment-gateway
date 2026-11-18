@@ -146,6 +146,9 @@ const PRIV = '(?:SELECT|INSERT|UPDATE|DELETE)';
 
 /** A literal: a quoted string, an integer, a boolean or NULL. Nothing that computes. */
 const LITERAL = `(?:'(?:[^']|'')*'|-?[0-9]+|true|false|NULL)`;
+/** The `COLUMN_TYPES` set, as a source alternation, for the ADD COLUMN shape. */
+const COL_TYPE_SOURCE =
+  'TEXT\\[\\]|CITEXT|BIGINT|INTEGER|INT|SMALLINT|BOOLEAN|NUMERIC\\([0-9]+,[0-9]+\\)|TIMESTAMPTZ|JSONB|BYTEA|CHAR\\([0-9]+\\)|INET|CIDR\\[\\]|TEXT';
 const DATA_TABLE = `(?:${DATA_TABLES.join('|')})`;
 const LITERAL_ROW = `\\(${LITERAL}(?:, ${LITERAL})*\\)`;
 /** Reference-data rows: literal VALUES only, into DATA_TABLES only (P1.T8.S1). */
@@ -183,6 +186,18 @@ const UP_SHAPES: readonly RegExp[] = [
   // Expand-only CHECKs on an existing table: added NOT VALID, then validated.
   new RegExp(`^ALTER TABLE ${IDENT} ADD CONSTRAINT ${IDENT} CHECK \\(.+\\) NOT VALID$`),
   new RegExp(`^ALTER TABLE ${IDENT} VALIDATE CONSTRAINT ${IDENT}$`),
+  // P2.T6.S2 (GD-95): a column on a table an earlier migration created. The
+  // type is one of COLUMN_TYPES (no float); the default, when present, is a
+  // simple literal. The single-action check above keeps a second column or a
+  // DISABLE TRIGGER out of the statement.
+  // The type is wrapped in one non-capturing group: an un-wrapped
+  // `A|B|C…` alternation would leave every alternative anchored-free and let
+  // e.g. the word `INT` (inside `INTO`) or any `TEXT` column satisfy the
+  // whole shape, silencing the check (RULES.md §8.11: a rule that stops
+  // firing on a real defect is a defect itself).
+  new RegExp(
+    `^ALTER TABLE ${IDENT} ADD COLUMN ${IDENT} (?:${COL_TYPE_SOURCE})(?: NOT NULL)?(?: DEFAULT (?:NULL|'[^']*'|-?[0-9]+|now\\(\\)|true|false))?$`,
+  ),
   new RegExp(`^ALTER FUNCTION ${IDENT}\\(\\) SET search_path = public, pg_temp$`),
   new RegExp(
     `^ALTER TABLE ${IDENT} ADD CONSTRAINT ${IDENT} FOREIGN KEY \\(${IDENT}\\) REFERENCES ${IDENT}\\(${IDENT}\\) ON DELETE RESTRICT$`,
@@ -201,6 +216,9 @@ const DOWN_SHAPES: readonly RegExp[] = [
   /^DROP EXTENSION citext$/,
   /^REVOKE USAGE ON SCHEMA public FROM app_rw$/,
   new RegExp(`^ALTER TABLE ${IDENT} DROP CONSTRAINT ${IDENT}$`),
+  // The Down counterpart of the GD-95 ADD COLUMN shape: drops only a column
+  // this same file added (down-symmetry checks the name is one its up created).
+  new RegExp(`^ALTER TABLE ${IDENT} DROP COLUMN ${IDENT}$`),
   new RegExp(`^DROP TRIGGER ${IDENT} ON ${IDENT}$`),
   new RegExp(`^DROP INDEX ${IDENT}$`),
   DELETE_SHAPE,
@@ -900,6 +918,10 @@ function checkDown(p: ParsedMigration, add: Add): void {
     const dIdx = new RegExp(`^DROP INDEX (${IDENT})$`).exec(s);
     const dTrg = new RegExp(`^DROP TRIGGER (${IDENT}) ON (${IDENT})$`).exec(s);
     const dCon = new RegExp(`^ALTER TABLE (${IDENT}) DROP CONSTRAINT (${IDENT})$`).exec(s);
+    // Without this, a down section could drop a column an EARLIER migration
+    // added (e.g. 002's chain_cursors.updated_at): the DROP COLUMN down-shape
+    // is otherwise accepted, and the drop outlives its own migration.
+    const dCol = new RegExp(`^ALTER TABLE (${IDENT}) DROP COLUMN (${IDENT})$`).exec(s);
     const dFn = new RegExp(`^DROP FUNCTION (${IDENT})\\(`).exec(s);
     const made =
       dIdx !== null
@@ -918,6 +940,10 @@ function checkDown(p: ParsedMigration, add: Add): void {
                   `ALTER TABLE ${dCon[1] as string} ADD CONSTRAINT ${dCon[2] as string} `,
                 ),
               )
+            : dCol !== null
+              ? upTexts.some((u) =>
+                  u.startsWith(`ALTER TABLE ${dCol[1] as string} ADD COLUMN ${dCol[2] as string} `),
+                )
             : dFn !== null
               ? upTexts.some((u) =>
                   new RegExp(`^CREATE (?:OR REPLACE )?FUNCTION ${dFn[1] as string}\\(`).test(u),

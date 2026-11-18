@@ -89,6 +89,11 @@ export const REGISTRY_ADDITIONS: Readonly<Record<string, { ruling: string; pin: 
       'GD-69 (a), operator ruling 2026-10-16: the watcher outbox 02-lld §2.5 puts the unique dedupe index on',
     pin: 'eca95f409aa53150',
   },
+  manual_match: {
+    ruling:
+      'GD-96 (operator ruling 2026-11-17): the 02-lld §4.6 ops-review queue — a stray deposit opens one open row per (chain, tx_ref), written open-only by the confirmator, attach/dismiss is a two-person audited P5 action',
+    pin: 'eca51bf740db42c1',
+  },
 };
 
 export const MIGRATION_FILES = [
@@ -100,6 +105,7 @@ export const MIGRATION_FILES = [
   '006_chain_policy.sql',
   '007_chain_catalog.sql',
   '008_watcher_outbox.sql',
+  '009_confirmator_freeze_match.sql',
 ] as const;
 
 export type MigrationFile = (typeof MIGRATION_FILES)[number];
@@ -115,6 +121,8 @@ export const ALTERS: Readonly<Partial<Record<MigrationFile, readonly string[]>>>
   '006_chain_policy.sql': ['assets'],
   // The reviewed catalog's rows (P1.T8.S1, GD-10): data only, generated from @gateway/config.
   '007_chain_catalog.sql': ['chains', 'assets', 'chain_policy'],
+  // P2.T6.S2 (GD-95): the durable freeze columns on the cursor table 002 created.
+  '009_confirmator_freeze_match.sql': ['chain_cursors'],
 };
 
 /**
@@ -246,6 +254,15 @@ export const MANIFEST: Readonly<Record<string, TableSpec>> = {
     grant: 'O',
     key: 'prefix',
     idSpace: 'events',
+  },
+  // Registry addition (REGISTRY_ADDITIONS), GD-96. The 02-lld §4.6 ops-review
+  // queue: one open row per (chain, tx_ref). Class O: the confirmator inserts
+  // open rows, the P5 two-person action transitions them (no DELETE: a
+  // resolved row is kept for the audit trail).
+  manual_match: {
+    migration: '009_confirmator_freeze_match.sql',
+    grant: 'O',
+    key: 'prefix',
   },
 };
 
