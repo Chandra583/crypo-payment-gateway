@@ -7,13 +7,22 @@
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint src",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:db": "vitest run --config vitest.db.config.mjs"
   },
   "dependencies": {
+    "@gateway/api-contract": "workspace:*",
+    "@gateway/config": "workspace:*",
+    "@gateway/ledger": "workspace:*",
+    "@gateway/shared": "workspace:*",
     "@nestjs/common": "^12.1.2",
     "@nestjs/core": "^12.1.2",
     "@nestjs/platform-express": "^12.1.2",
+    "pg": "8.23.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
   }
 }

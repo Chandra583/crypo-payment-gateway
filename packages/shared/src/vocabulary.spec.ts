@@ -39,7 +39,7 @@ describe('@gateway/shared', () => {
 });
 
 describe('ID-prefix registry (DESIGN IV.3)', () => {
-  it('holds exactly the 38 registered table → prefix pairs, verbatim', () => {
+  it('holds exactly the 39 registered table → prefix pairs, verbatim', () => {
     expect(ID_PREFIXES).toEqual({
       merchants: 'mer_',
       users: 'usr_',
@@ -79,6 +79,7 @@ describe('ID-prefix registry (DESIGN IV.3)', () => {
       support_grants: 'grant_',
       dual_control_requests: 'dcr_',
       payout_approvals: 'poa_',
+      manual_match: 'mmt_',
     });
   });
 

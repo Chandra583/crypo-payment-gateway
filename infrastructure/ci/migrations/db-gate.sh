@@ -24,6 +24,9 @@
 #      a fake chain: exactly-once recording, atomic range commits, reorg
 #      rewinds and the halt path, one vendor per range, late activation, and
 #      the cursor compare-and-swap between replicas
+#   8. the confirmator DB suite (backend/confirmator, P2.T6.S1), as app_rw:
+#      the state walk on legal edges, credit counting and reorg rewinds, the
+#      in-transaction webhook fan-out and the fail-closed paths
 #
 # Any failure fails the gate, a missing tool included. Never loosen a step to
 # get green (RULES.md §4.4, §8.1). The image below must equal the compose pin
@@ -60,7 +63,7 @@ umask 077
 PASSWORD="$(node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex'))")"
 printf 'POSTGRES_USER=gateway\nPOSTGRES_DB=gateway\nPOSTGRES_PASSWORD=%s\n' "$PASSWORD" >"$WORK/pg.env"
 
-echo '── migrations · 0/7 throwaway postgres (loopback, random port)'
+echo '── migrations · 0/8 throwaway postgres (loopback, random port)'
 docker run -d --name "$CONTAINER" --env-file "$WORK/pg.env" -p 127.0.0.1::5432 "$PG_IMAGE" >/dev/null ||
   fail 'could not start postgres'
 # The image's init phase runs a socket-only server, so readiness is probed over
@@ -88,7 +91,7 @@ PORT="$(docker port "$CONTAINER" 5432/tcp | sed -n 's/^127\.0\.0\.1:\([0-9][0-9]
 export MIGRATIONS_DATABASE_URL="postgres://gateway:$PASSWORD@127.0.0.1:$PORT/gateway"
 export MIGRATIONS_TEST_DATABASE_URL="$MIGRATIONS_DATABASE_URL"
 
-pnpm --dir "$ROOT" exec turbo run build --filter=@gateway/migrations... --filter=@gateway/ledger... --filter=@gateway/watcher-evm... >"$WORK/build.log" 2>&1 || {
+pnpm --dir "$ROOT" exec turbo run build --filter=@gateway/migrations... --filter=@gateway/ledger... --filter=@gateway/watcher-evm... --filter=@gateway/confirmator... >"$WORK/build.log" 2>&1 || {
   cat "$WORK/build.log" >&2
   fail 'build failed'
 }
@@ -103,31 +106,31 @@ expect_count() { # <label> <expected> <cli output>
   [ "$got" = "$2" ] || fail "$1: expected $2 migration(s), got '${got:-none}'"
 }
 
-echo '── migrations · 1/7 up'
+echo '── migrations · 1/8 up'
 out="$(migrate up)" || fail 'migrate up failed'
 printf '%s\n' "$out"
 expect_count 'first up' "$MIGRATIONS" "$out"
 
-echo '── migrations · 2/7 up again is a no-op'
+echo '── migrations · 2/8 up again is a no-op'
 out="$(migrate up)" || fail 'second migrate up failed'
 expect_count 'second up' 0 "$out"
 
-echo '── migrations · 3/7 down all, then up'
+echo '── migrations · 3/8 down all, then up'
 out="$(MIGRATIONS_ALLOW_DOWN=1 migrate down all)" || fail 'migrate down all failed'
 printf '%s\n' "$out"
 expect_count 'down all' "$MIGRATIONS" "$out"
 out="$(migrate up)" || fail 'migrate up after down failed'
 expect_count 'up after down' "$MIGRATIONS" "$out"
 
-echo '── migrations · 4/7 lifecycle and catalog tables, before any test writes'
+echo '── migrations · 4/8 lifecycle and catalog tables, before any test writes'
 # chains, assets and chain_policy equal @gateway/config's catalog, no row extra
 # (P1.T8: a later catalog change must ship as a new migration; 007 is frozen).
 pnpm --dir "$ROOT" --filter @gateway/migrations run test:db:pristine || fail 'lifecycle or catalog tables failed on the fresh schema'
 
-echo '── migrations · 5/7 DB suite'
+echo '── migrations · 5/8 DB suite'
 pnpm --dir "$ROOT" --filter @gateway/migrations run test:db || fail 'DB suite failed'
 
-echo '── migrations · 6/7 ledger DB suite (posting rules R1–R9)'
+echo '── migrations · 6/8 ledger DB suite (posting rules R1–R9)'
 # The property seed is chosen here and logged, so any run (green or red) can be
 # replayed exactly with LEDGER_PROPERTY_SEED=<seed>.
 LEDGER_PROPERTY_SEED="${LEDGER_PROPERTY_SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')}"
@@ -135,7 +138,10 @@ export LEDGER_PROPERTY_SEED
 echo "ledger property seed: $LEDGER_PROPERTY_SEED"
 pnpm --dir "$ROOT" --filter @gateway/ledger run test:db || fail "ledger DB suite failed (seed $LEDGER_PROPERTY_SEED)"
 
-echo '── migrations · 7/7 watcher-evm DB suite (detection, reorgs, cursor)'
+echo '── migrations · 7/8 watcher-evm DB suite (detection, reorgs, cursor)'
 pnpm --dir "$ROOT" --filter @gateway/watcher-evm run test:db || fail 'watcher-evm DB suite failed'
+
+echo '── migrations · 8/8 confirmator DB suite (state walk, reorgs, fan-out)'
+pnpm --dir "$ROOT" --filter @gateway/confirmator run test:db || fail 'confirmator DB suite failed'
 
 echo 'migrations gate: PASS'

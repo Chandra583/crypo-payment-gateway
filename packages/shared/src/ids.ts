@@ -51,6 +51,8 @@ export const ID_PREFIXES = {
   support_grants: 'grant_',
   dual_control_requests: 'dcr_',
   payout_approvals: 'poa_',
+  /** 02-lld §4.6 ops-review queue (GD-96, operator ruling 2026-11-17). */
+  manual_match: 'mmt_',
 } as const;
 
 export type IdTable = keyof typeof ID_PREFIXES;
